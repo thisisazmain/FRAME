@@ -47,6 +47,12 @@ struct Clip: Identifiable, Codable, Equatable {
     var thumbnailFilename: String?
     var analyzedAt: Date?
     var isAvailable: Bool = true
+    // v0.2.0 AI fields. Optional/defaulted so v0.1.0 stores still load
+    // (see the custom decoder below).
+    var clipDescription: String?
+    var action: String?
+    var objects: [String] = []
+    var aiAnalyzed: Bool = false
 
     var url: URL { URL(fileURLWithPath: path) }
     var originalStem: String {
@@ -77,4 +83,54 @@ struct LibraryData: Codable, Equatable {
     var clips: [Clip] = []
     var renames: [RenameRecord] = []
     var settings: AppSettings = AppSettings()
+}
+
+// Backward-compatible decoding: synthesized Decodable ignores default
+// values for missing keys, so a v0.1.0 library.json (without the v0.2.0
+// AI fields) would fail to load. Decode every field with a fallback.
+extension Clip {
+    private enum CodingKeys: String, CodingKey {
+        case id, folderID, path, bookmarkData, originalFilename
+        case currentFilename, fileExtension, fileSize, modifiedAt
+        case fingerprint, duration, width, height, fps, category, tags
+        case subject, place, shotType, movement, confidence, proposedName
+        case status, errorMessage, thumbnailFilename, analyzedAt
+        case isAvailable, clipDescription, action, objects, aiAnalyzed
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+        bookmarkData = try c.decodeIfPresent(Data.self, forKey: .bookmarkData)
+        originalFilename = try c.decodeIfPresent(String.self, forKey: .originalFilename) ?? ""
+        currentFilename = try c.decodeIfPresent(String.self, forKey: .currentFilename)
+            ?? originalFilename
+        fileExtension = try c.decodeIfPresent(String.self, forKey: .fileExtension) ?? ""
+        fileSize = try c.decodeIfPresent(Int64.self, forKey: .fileSize) ?? 0
+        modifiedAt = try c.decodeIfPresent(Date.self, forKey: .modifiedAt)
+        fingerprint = try c.decodeIfPresent(String.self, forKey: .fingerprint)
+        duration = try c.decodeIfPresent(Double.self, forKey: .duration) ?? 0
+        width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? "uncategorized"
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        subject = try c.decodeIfPresent(String.self, forKey: .subject)
+        place = try c.decodeIfPresent(String.self, forKey: .place)
+        shotType = try c.decodeIfPresent(String.self, forKey: .shotType)
+        movement = try c.decodeIfPresent(String.self, forKey: .movement)
+        confidence = try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 0
+        proposedName = try c.decodeIfPresent(String.self, forKey: .proposedName)
+        status = try c.decodeIfPresent(ClipStatus.self, forKey: .status) ?? .discovered
+        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
+        thumbnailFilename = try c.decodeIfPresent(String.self, forKey: .thumbnailFilename)
+        analyzedAt = try c.decodeIfPresent(Date.self, forKey: .analyzedAt)
+        isAvailable = try c.decodeIfPresent(Bool.self, forKey: .isAvailable) ?? true
+        clipDescription = try c.decodeIfPresent(String.self, forKey: .clipDescription)
+        action = try c.decodeIfPresent(String.self, forKey: .action)
+        objects = try c.decodeIfPresent([String].self, forKey: .objects) ?? []
+        aiAnalyzed = try c.decodeIfPresent(Bool.self, forKey: .aiAnalyzed) ?? false
+    }
 }

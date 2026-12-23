@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 
-/// Persistent library store. v0.1.0 uses a Codable JSON file in Application
+/// Persistent library store. v0.2.0 uses a Codable JSON file in Application
 /// Support (portable, easy to inspect and export). The store is kept behind
 /// this type so a SQLite implementation can replace it later without
 /// changing the views.
@@ -10,6 +10,9 @@ final class LibraryStore: ObservableObject {
     @Published var data = LibraryData()
     @Published var isWorking = false
     @Published var statusMessage = "Add clips or a folder, then press Organize Now."
+    /// Plain reason AI naming is unavailable, nil when it is ready.
+    @Published var aiNote: String? = AIAnalyzer.unavailableReason()
+    private var cancelRequested = false
 
     private var accessedURLs: [URL] = []
 
@@ -207,8 +210,10 @@ final class LibraryStore: ObservableObject {
         isWorking = true
         defer { isWorking = false }
 
+        cancelRequested = false
+        aiNote = AIAnalyzer.unavailableReason()
         // Re-scan known folders for new clips. This is manual only;
-        // Auto Organize is OFF and no monitoring runs in v0.1.0.
+        // Auto Organize is OFF and no monitoring runs in v0.2.0.
         for folder in data.folders where folder.isAvailable {
             scan(folder: folder)
         }
@@ -221,15 +226,32 @@ final class LibraryStore: ObservableObject {
             .map { $0.id }
         skipped = data.clips.count - pendingIDs.count
 
+        var aiUsed = 0
+        var aiFailed = 0
         for (offset, id) in pendingIDs.enumerated() {
+            if cancelRequested {
+                statusMessage = "Stopped. \(processed) clip(s) analyzed so far."
+                save()
+                return
+            }
             statusMessage = "Analyzing clip \(offset + 1) of \(pendingIDs.count)..."
-            await process(clipID: id)
+            let outcome = await process(clipID: id)
+            if outcome.usedAI { aiUsed += 1 }
+            if outcome.aiFailed { aiFailed += 1 }
             processed += 1
             save()
         }
         let reviewCount = data.clips.filter { $0.status == .needsReview }.count
-        statusMessage = "Done. Analyzed \(processed), skipped \(skipped) already processed. \(reviewCount) waiting for your review."
+        var summary = "Done. Analyzed \(processed), skipped \(skipped) already processed. \(reviewCount) waiting for your review."
+        if aiUsed > 0 { summary += " AI named \(aiUsed)." }
+        if aiFailed > 0 { summary += " AI failed on \(aiFailed), basic naming used there." }
+        statusMessage = summary
         save()
+    }
+
+    func cancelOrganize() {
+        cancelRequested = true
+        statusMessage = "Stopping after the current clip..."
     }
 
     func reanalyze(clipID: UUID) async {
@@ -239,22 +261,25 @@ final class LibraryStore: ObservableObject {
         if let index = data.clips.firstIndex(where: { $0.id == clipID }) {
             data.clips[index].status = .discovered
         }
-        await process(clipID: clipID)
+        _ = await process(clipID: clipID)
         save()
         statusMessage = "Re-analyzed. Check the Review tab."
     }
 
-    private func process(clipID: UUID) async {
-        guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else { return }
+    @discardableResult
+    private func process(clipID: UUID) async -> (usedAI: Bool, aiFailed: Bool) {
+        guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else {
+            return (false, false)
+        }
         let url = data.clips[index].url
         guard FileManager.default.fileExists(atPath: url.path) else {
             data.clips[index].isAvailable = false
-            return
+            return (false, false)
         }
         guard await Scanner.isStable(url) else {
             data.clips[index].status = .failed
             data.clips[index].errorMessage = "File is still copying or empty. Try Organize Now again."
-            return
+            return (false, false)
         }
 
         // Changed content under the same path becomes stale and is re-analyzed.
@@ -262,10 +287,30 @@ final class LibraryStore: ObservableObject {
         let meta = await Analyzer.metadata(of: url)
         let thumbDir = thumbnailDirectory
         let clipIDForThumb = clipID
+        let useAI = AIAnalyzer.isReady
         let outcome = await Task.detached(priority: .userInitiated) { () -> (AnalysisResult, String?)? in
             let frames = Analyzer.sampleFrames(of: url, duration: meta.duration)
             guard !frames.isEmpty else { return nil }
-            let analysis = Analyzer.analyze(frames: frames)
+            var analysis = Analyzer.analyze(frames: frames)
+            // Real AI naming: 4 frames as one contact sheet, on-device.
+            // One clip at a time; failure falls back to Vision per clip.
+            if useAI, let sheet = Analyzer.contactSheet(frames: frames) {
+                do {
+                    let ai = try await AIAnalyzer.analyze(contactSheet: sheet)
+                    analysis.category = ai.category
+                    analysis.tags = ai.tags
+                    analysis.subject = ai.subject
+                    analysis.place = ai.place
+                    analysis.shotType = ai.shotAngle
+                    analysis.confidence = ai.confidence
+                    analysis.action = ai.action
+                    analysis.objects = ai.objects
+                    analysis.clipDescription = ai.clipDescription
+                    analysis.usedAI = true
+                } catch {
+                    analysis.aiError = error.localizedDescription
+                }
+            }
             var thumb: String? = nil
             if let first = frames.first {
                 thumb = Analyzer.saveThumbnail(frame: first, clipID: clipIDForThumb,
@@ -278,9 +323,11 @@ final class LibraryStore: ObservableObject {
                 data.clips[i].status = .failed
                 data.clips[i].errorMessage = "Could not read frames from this clip. Format may be unsupported."
             }
-            return
+            return (false, false)
         }
-        guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else { return }
+        guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else {
+            return (false, false)
+        }
 
         var clip = data.clips[index]
         clip.fingerprint = newFingerprint
@@ -295,22 +342,39 @@ final class LibraryStore: ObservableObject {
         clip.shotType = analysis.shotType
         clip.movement = nil
         clip.confidence = analysis.confidence
+        clip.action = analysis.action
+        clip.objects = analysis.objects
+        clip.clipDescription = analysis.clipDescription
+        clip.aiAnalyzed = analysis.usedAI
         clip.analyzedAt = Date()
         clip.errorMessage = nil
         clip.thumbnailFilename = thumbnailName
         clip.isAvailable = true
-        clip.proposedName = Naming.proposedName(
-            shot: clip.shotType,
-            movement: clip.movement,
-            subject: clip.subject,
-            place: clip.place,
-            sequence: 1,
-            originalStem: clip.originalStem,
-            fileExtension: clip.fileExtension,
-            includeOriginalSuffix: data.settings.includeOriginalSuffix
-        )
+        if analysis.usedAI {
+            clip.proposedName = Naming.aiProposedName(
+                shotAngle: clip.shotType,
+                action: clip.action,
+                objects: clip.objects,
+                sequence: 1,
+                originalStem: clip.originalStem,
+                fileExtension: clip.fileExtension,
+                includeOriginalSuffix: data.settings.includeOriginalSuffix
+            )
+        } else {
+            clip.proposedName = Naming.proposedName(
+                shot: clip.shotType,
+                movement: clip.movement,
+                subject: clip.subject,
+                place: clip.place,
+                sequence: 1,
+                originalStem: clip.originalStem,
+                fileExtension: clip.fileExtension,
+                includeOriginalSuffix: data.settings.includeOriginalSuffix
+            )
+        }
         clip.status = .needsReview
         data.clips[index] = clip
+        return (analysis.usedAI, analysis.aiError != nil)
     }
 
     // MARK: - Review actions

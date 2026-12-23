@@ -11,5 +11,30 @@ struct FRAMEApp: App {
                 .frame(minWidth: 980, minHeight: 620)
         }
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Add Clips...") {
+                    presentAddPanel(store: store)
+                }
+                .keyboardShortcut("o", modifiers: .command)
+            }
+            CommandMenu("Organize") {
+                Button("Organize Now") {
+                    Task { await store.organizeNow() }
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(store.isWorking)
+                Button("Undo Rename") {
+                    store.undoLastRename()
+                }
+                .disabled(!store.canUndo || store.isWorking)
+            }
+        }
+
+        Settings {
+            SettingsView()
+                .environmentObject(store)
+                .frame(width: 520, height: 560)
+        }
     }
 }

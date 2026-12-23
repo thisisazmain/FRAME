@@ -1,4 +1,4 @@
-# FRAME v0.1.0
+# FRAME v0.2.0
 
 A clip organizer for editing. FRAME looks at your B-roll clips, suggests a
 descriptive name and category for each one, and lets you search your clips
@@ -6,38 +6,60 @@ descriptive name and category for each one, and lets you search your clips
 instead of opening clips one by one while editing.
 
 Private prototype. Video clips only. macOS 14+, Apple Silicon.
+AI naming needs macOS 27 with Apple Intelligence (see below).
 
 ## How it works
 
 1. Add clips by drag-and-drop, or choose files/a folder (external hard disk OK).
-2. Press **Organize Now**. Nothing runs automatically.
-3. FRAME samples frames from each new clip and analyzes them on this Mac
-   (Apple Vision). Already-processed unchanged clips are skipped.
+2. Press **Organize Now**. Nothing runs automatically. The banner at the
+   top always shows the next step: 1 Add clips, 2 Organize Now,
+   3 Review names, 4 Search & use.
+3. FRAME samples 4 frames from each new clip, lifts dark/log frames so
+   they are readable, combines them into one contact sheet, and asks
+   Apple Intelligence (Foundation Models, on this Mac) what the subject
+   is doing, which objects are involved, the shot angle, place, category
+   and tags. Already-processed unchanged clips are skipped.
 4. In **Review**, check each suggestion. Approve renames the actual file in
    place; Cancel leaves it untouched. Unsure clips are marked for your check.
 5. In **Library**, search and filter clips, preview them, drag them into
    DaVinci Resolve, or Show in Finder. Undo Rename restores the last name.
 
-Names look like `overhead_table_coffee_001__C0001.mp4` — unknown parts are
-left out, never guessed, and the original filename stays as a suffix.
+Names look like `side_profile_working_laptop_drinking_mug_001__C0781.mp4`
+(shot, action, objects) — unknown parts are left out, never guessed, and
+the original filename stays as a suffix. Search understands actions and
+objects too: try "mug", "drinking", "overhead".
+
+## AI naming
+
+- Needs **macOS 27 with Apple Intelligence**. The model runs on-device;
+  frames never leave the Mac. No cloud, no uploads, no API key, no model
+  download inside FRAME.
+- If AI naming is unavailable (older macOS, Apple Intelligence off or
+  unable to look at images), FRAME falls back to basic Apple Vision
+  naming and shows a plain note in the banner and Settings.
+- Low-confidence AI results are marked "unsure — check" in Review.
+  You always approve or cancel before any file is renamed.
 
 ## Safety
 
-- **Auto Organize is OFF.** Folder monitoring is not in v0.1.0; the switch is
+- **Auto Organize is OFF.** Folder monitoring is not in v0.2.0; the switch is
   shown disabled with a plain explanation. Organize Now always works.
 - No cloud, no uploads. Analysis is on-device.
 - Originals are never deleted, moved, or overwritten. Rename is in place,
   collision-safe, recorded, and undoable.
 - Unplug the drive and clips show as unavailable — library data is kept.
 
-## Honest limits of v0.1.0
+## Honest limits of v0.2.0
 
-- Analysis is Apple Vision frame labels. It can suggest subject, category and
-  tags, but it cannot reliably prove camera movement (push-in, pan, orbit),
-  so movement stays "unknown" and out of the name until a later version.
-  Naming quality on real footage still needs testing with copied clips.
+- AI naming quality depends on Apple's on-device model. It was proven on
+  one real clip before building (correctly read "working on a laptop
+  while drinking from a mug; side view" from a 4-frame contact sheet),
+  but dark, fast, or multi-shot clips can still be wrong — that is why
+  Review and "unsure" marking exist. Test with copied clips first.
+- Camera movement (push-in, pan, orbit) is still not proven from frames,
+  so it stays out of names until a later version.
 - Supported formats: MP4, MOV, M4V that macOS can decode. No MKV/AVI promise.
-- Library data is a portable JSON file in Application Support in v0.1.0
+- Library data is a portable JSON file in Application Support
   (a deviation from the spec's SQLite, chosen for prototype simplicity and
   portability toward a future Windows version; the store is isolated in
   `Store.swift` so SQLite can replace it). Thumbnails are cached in Caches.
@@ -48,9 +70,11 @@ left out, never guessed, and the original filename stays as a suffix.
 
 No hand-edited Xcode project. `project.yml` (XcodeGen) generates it.
 
-- GitHub Actions (`.github/workflows/build.yml`): macos-latest runner installs
-  XcodeGen, generates the project, runs unit tests, builds Release ad-hoc signed,
-  uploads `FRAME-v0.1.0.zip` as an artifact.
+- GitHub Actions (`.github/workflows/build.yml`): xcode-27 runner
+  (macOS 27 SDK, needed for Foundation Models image prompts) installs
+  XcodeGen, generates the project, runs unit tests, builds Release ad-hoc
+  signed, uploads `FRAME-v0.2.0.zip` as an artifact. Building needs
+  Xcode 27; the app itself still runs on macOS 14+ with basic naming.
 - Locally on a Mac with Xcode: `brew install xcodegen && xcodegen generate`,
   then open `FRAME.xcodeproj`.
 

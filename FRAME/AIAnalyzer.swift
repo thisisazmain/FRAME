@@ -1,0 +1,178 @@
+import Foundation
+import CoreGraphics
+import FoundationModels
+
+/// Plain Sendable result of AI naming, safe to pass between actors.
+struct AIFields: Sendable {
+    var shotAngle: String?
+    var action: String?
+    var subject: String?
+    var objects: [String] = []
+    var place: String?
+    var category: String = "other"
+    var tags: [String] = []
+    var confidence: Double = 0
+    var clipDescription: String?
+}
+
+/// Real AI naming via Apple Foundation Models (macOS 27 image prompts).
+///
+/// Proven before building: on the user's M1 Mac (macOS 27.3) the `fm` CLI
+/// read a 2x2 contact sheet of his clip and correctly answered "working
+/// on a laptop while drinking from a mug; side view".
+///
+/// Everything runs on-device. When the model is unavailable (older macOS,
+/// Apple Intelligence off/unavailable, no vision capability) callers fall
+/// back to the Vision analyzer and the UI explains why in plain words.
+enum AIAnalyzer {
+
+    /// nil when AI naming is ready; otherwise a plain user-facing reason.
+    static func unavailableReason() -> String? {
+        guard #available(macOS 27.0, *) else {
+            return "AI naming needs macOS 27 with Apple Intelligence. "
+                + "Basic naming is being used instead."
+        }
+        let model = SystemLanguageModel.default
+        guard model.isAvailable else {
+            return "Apple Intelligence is not available on this Mac right now, "
+                + "so basic naming is being used instead."
+        }
+        guard model.capabilities.contains(.vision) else {
+            return "This Mac's Apple Intelligence model cannot look at images, "
+                + "so basic naming is being used instead."
+        }
+        return nil
+    }
+
+    static var isReady: Bool { unavailableReason() == nil }
+
+    /// Analyzes one 2x2 contact sheet. Throws on model errors so the
+    /// caller can fall back per clip without failing the whole run.
+    static func analyze(contactSheet: CGImage) async throws -> AIFields {
+        guard #available(macOS 27.0, *) else {
+            throw AIAnalyzerError.unavailable
+        }
+        return try await analyze27(contactSheet: contactSheet)
+    }
+
+    @available(macOS 27.0, *)
+    private static func analyze27(contactSheet: CGImage) async throws -> AIFields {
+        let session = LanguageModelSession(instructions: """
+            You name B-roll video clips for a filmmaker so shots can be \
+            found while editing. You are shown one image containing 4 \
+            frames in order from a single clip (top-left, top-right, \
+            bottom-left, bottom-right). Describe only what is visible. \
+            Never invent details, people, places, or actions that are not \
+            clearly shown. If something is unclear, say "unknown". Use \
+            short lowercase words separated by underscores for shotAngle, \
+            action, subject, objects, place, and tags. The action must \
+            capture what happens across the frames, for example \
+            "working_laptop_drinking" or "walking_towards_camera".
+            """)
+        let response = try await session.respond(
+            generating: GenerableClipAnalysis.self,
+            options: GenerationOptions(samplingMode: .greedy)
+        ) {
+            """
+            These 4 frames are in order from one video clip. What is the \
+            subject doing across the frames, which objects are involved, \
+            what is the shot angle, and where is it? Fill every field. \
+            Use "unknown" rather than guessing.
+            """
+            Attachment(contactSheet)
+        }
+        let content = response.content
+        var fields = AIFields()
+        fields.shotAngle = clean(content.shotAngle)
+        fields.action = clean(content.action)
+        fields.subject = clean(content.subject)
+        fields.objects = content.objects.compactMap { clean($0) }
+        fields.place = clean(content.place)
+        fields.category = content.category.rawValue
+        fields.tags = content.tags.compactMap { clean($0) }
+        fields.confidence = content.confidence.value
+        let description = content.description
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        fields.clipDescription = description.isEmpty ? nil : description
+        return fields
+    }
+
+    private static func clean(_ value: String) -> String? {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if trimmed.isEmpty || trimmed == "unknown" || trimmed == "none" {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+enum AIAnalyzerError: LocalizedError {
+    case unavailable
+    var errorDescription: String? {
+        "AI naming is not available on this Mac."
+    }
+}
+
+// MARK: - Structured model output (macOS 27)
+
+@available(macOS 27.0, *)
+@Generable
+enum GenerableCategory: String {
+    case food
+    case nature
+    case city
+    case workspace
+    case home
+    case people
+    case travel
+    case product
+    case other
+}
+
+@available(macOS 27.0, *)
+@Generable
+enum GenerableConfidence: String {
+    case low
+    case medium
+    case high
+
+    var value: Double {
+        switch self {
+        case .low: return 0.25
+        case .medium: return 0.60
+        case .high: return 0.90
+        }
+    }
+}
+
+@available(macOS 27.0, *)
+@Generable
+struct GenerableClipAnalysis {
+    @Guide(description: "Shot angle in lowercase underscore words, one of: side_profile, front, overhead, top_down, close_up, wide, medium, low_angle, high_angle, over_shoulder, unknown")
+    var shotAngle: String
+
+    @Guide(description: "What the subject does across the frames, short lowercase underscore verb phrase, for example working_laptop_drinking, cutting_ginger, reading_book, walking_street. Unknown if unclear.")
+    var action: String
+
+    @Guide(description: "Main subject in lowercase underscore words, for example man, woman, hands, coffee_cup, city_street. Unknown if unclear.")
+    var subject: String
+
+    @Guide(description: "Visible objects involved in the action, each one or two lowercase underscore words, at most 4, for example laptop, mug, book, knife.")
+    var objects: [String]
+
+    @Guide(description: "Place in lowercase underscore words, for example desk, kitchen, street, beach, bedroom. Unknown if unclear.")
+    var place: String
+
+    @Guide(description: "Best fitting category for this clip")
+    var category: GenerableCategory
+
+    @Guide(description: "Search tags a filmmaker might type, lowercase underscore words, at most 8, including action, objects, place, mood or time of day when clearly visible.")
+    var tags: [String]
+
+    @Guide(description: "How confident you are overall: low if frames are dark or unclear, high only when everything is clearly visible")
+    var confidence: GenerableConfidence
+
+    @Guide(description: "One short plain sentence describing the clip, for example: Side profile of a man drinking from a mug while working on a laptop at night.")
+    var description: String
+}

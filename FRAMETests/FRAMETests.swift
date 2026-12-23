@@ -80,4 +80,58 @@ final class FRAMETests: XCTestCase {
                                                     originalFilename: "C0001.mp4")
         XCTAssertEqual(restored.lastPathComponent, "C0001.mp4")
     }
+
+    func testAIProposedNameFromFields() {
+        // The proven example: side profile, working on laptop, drinking mug.
+        let name = Naming.aiProposedName(
+            shotAngle: "side_profile",
+            action: "working_laptop_drinking",
+            objects: ["laptop", "mug"],
+            sequence: 1, originalStem: "C0781",
+            fileExtension: "mp4", includeOriginalSuffix: true)
+        XCTAssertEqual(name,
+                       "side_profile_working_laptop_drinking_mug_001__C0781.mp4")
+    }
+
+    func testAIProposedNameOmitsUnknownAndDedupes() {
+        let name = Naming.aiProposedName(
+            shotAngle: "unknown",
+            action: "Cutting Ginger!",
+            objects: ["ginger", "knife", "unknown", ""],
+            sequence: 3, originalStem: "C0780",
+            fileExtension: "MP4", includeOriginalSuffix: false)
+        XCTAssertEqual(name, "cutting_ginger_knife_003.MP4")
+    }
+
+    func testAIProposedNameEmptyFallsBackToClip() {
+        let name = Naming.aiProposedName(
+            shotAngle: nil, action: nil, objects: [],
+            sequence: 1, originalStem: "C0001",
+            fileExtension: "mov", includeOriginalSuffix: true)
+        XCTAssertEqual(name, "clip_001__C0001.mov")
+    }
+
+    /// A v0.1.0 library.json has no AI fields; it must still decode.
+    func testClipDecodesV010StoreWithoutAIFields() throws {
+        let json = """
+        {"id":"123E4567-E89B-12D3-A456-426614174000",
+         "path":"/tmp/C0778.MP4","originalFilename":"C0778.MP4",
+         "currentFilename":"C0778.MP4","fileExtension":"MP4",
+         "category":"people","tags":["person"],"confidence":0.5,
+         "status":"needsReview","isAvailable":true}
+        """
+        let clip = try JSONDecoder().decode(Clip.self, from: Data(json.utf8))
+        XCTAssertEqual(clip.currentFilename, "C0778.MP4")
+        XCTAssertEqual(clip.objects, [])
+        XCTAssertNil(clip.action)
+        XCTAssertNil(clip.clipDescription)
+        XCTAssertFalse(clip.aiAnalyzed)
+    }
+
+    func testCategoriesIncludeVarietySet() {
+        XCTAssertTrue(CategoryMapper.allCategories.contains("workspace"))
+        XCTAssertTrue(CategoryMapper.allCategories.contains("other"))
+        XCTAssertEqual(Set(CategoryMapper.allCategories).count,
+                       CategoryMapper.allCategories.count)
+    }
 }

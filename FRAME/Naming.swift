@@ -64,6 +64,42 @@ enum Naming {
         return ext.isEmpty ? stem : "\(stem).\(ext)"
     }
 
+
+    /// Builds a name from AI fields, e.g.
+    /// side_profile_working_laptop_drinking_mug_001__C0781.mp4
+    /// Words are de-duplicated in order; unknown/empty parts are omitted.
+    static func aiProposedName(shotAngle: String?,
+                               action: String?,
+                               objects: [String],
+                               sequence: Int = 1,
+                               originalStem: String,
+                               fileExtension: String,
+                               includeOriginalSuffix: Bool = true) -> String {
+        var words: [String] = []
+        func add(_ raw: String?) {
+            guard let raw else { return }
+            for word in sanitize(raw).split(separator: "_") {
+                let w = String(word)
+                if w != "unknown", !words.contains(w) {
+                    words.append(w)
+                }
+            }
+        }
+        add(shotAngle)
+        add(action)
+        for object in objects.prefix(4) { add(object) }
+        // Keep names scannable while editing: at most 8 descriptive words.
+        let descriptive = words.isEmpty ? "clip" : words.prefix(8).joined(separator: "_")
+        let seq = String(format: "%03d", max(1, sequence))
+        var stem = "\(descriptive)_\(seq)"
+        if includeOriginalSuffix {
+            let original = cleanOriginalStem(originalStem)
+            if !original.isEmpty { stem += "__\(original)" }
+        }
+        let ext = fileExtension.hasPrefix(".") ? String(fileExtension.dropFirst()) : fileExtension
+        return ext.isEmpty ? stem : "\(stem).\(ext)"
+    }
+
     /// Returns `desired` if free, otherwise the same name with a deterministic
     /// _002, _003, ... suffix. Comparison is case-insensitive.
     static func collisionFreeName(desired: String, existing: Set<String>) -> String {
@@ -84,6 +120,10 @@ enum Naming {
 }
 
 enum CategoryMapper {
+    /// Flexible variety-filmmaking categories shared by Vision and AI naming.
+    static let allCategories = ["food", "nature", "city", "workspace",
+                                "home", "people", "travel", "product", "other"]
+
     private static let groups: [(category: String, keywords: [String])] = [
         ("food", ["food", "meal", "coffee", "drink", "restaurant", "kitchen", "cooking", "fruit", "vegetable", "dessert", "beverage", "cup", "plate"]),
         ("nature", ["nature", "tree", "plant", "flower", "mountain", "forest", "river", "ocean", "sea", "beach", "sky", "sunset", "animal", "bird", "landscape", "garden"]),

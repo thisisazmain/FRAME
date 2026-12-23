@@ -21,6 +21,22 @@ enum AppSection: String, CaseIterable, Identifiable {
     }
 }
 
+/// Shared file/folder picker used by toolbar, banner, and Import.
+@MainActor
+func presentAddPanel(store: LibraryStore) {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = true
+    panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
+    panel.prompt = "Add to FRAME"
+    panel.message = "Choose video clips or a folder of clips."
+    if panel.runModal() == .OK {
+        let urls = panel.urls
+        Task { await store.addURLs(urls) }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var section: AppSection? = .library
@@ -29,13 +45,25 @@ struct ContentView: View {
         NavigationSplitView {
             VStack(alignment: .leading, spacing: 0) {
                 List(AppSection.allCases, selection: $section) { item in
-                    Label(item.rawValue, systemImage: item.symbol)
-                        .tag(item)
+                    HStack {
+                        Label(item.rawValue, systemImage: item.symbol)
+                        Spacer()
+                        if item == .review, reviewCount > 0 {
+                            Text("\(reviewCount)")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 1)
+                                .background(Color.accentColor)
+                                .foregroundStyle(Color.white)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .tag(item)
                 }
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.1.0")
+                    Text("FRAME v0.2.0")
                         .font(.headline)
                     Text("Auto Organize: OFF")
                         .font(.caption)
@@ -49,31 +77,7 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
         } detail: {
             VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Button {
-                        Task { await store.organizeNow() }
-                    } label: {
-                        Label("Organize Now", systemImage: "wand.and.stars")
-                    }
-                    .disabled(store.isWorking)
-                    Button {
-                        store.undoLastRename()
-                    } label: {
-                        Label("Undo Rename", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(!store.canUndo || store.isWorking)
-                    if store.isWorking {
-                        ProgressView()
-                            .controlSize(.small)
-                    }
-                    Spacer()
-                    Text(store.statusMessage)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.trailing)
-                }
-                .padding(12)
+                NextStepBanner(section: $section)
                 Divider()
                 switch section ?? .library {
                 case .library:
@@ -84,6 +88,36 @@ struct ContentView: View {
                     ImportView()
                 case .settings:
                     SettingsView()
+                }
+            }
+            .navigationTitle((section ?? .library).rawValue)
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if store.isWorking {
+                        ProgressView()
+                            .controlSize(.small)
+                        Button("Stop") { store.cancelOrganize() }
+                    }
+                    Button {
+                        presentAddPanel(store: store)
+                    } label: {
+                        Label("Add Clips", systemImage: "plus")
+                    }
+                    .keyboardShortcut("o", modifiers: .command)
+                    .disabled(store.isWorking)
+                    Button {
+                        Task { await store.organizeNow() }
+                    } label: {
+                        Label("Organize Now", systemImage: "wand.and.stars")
+                    }
+                    .keyboardShortcut("r", modifiers: .command)
+                    .disabled(store.isWorking)
+                    Button {
+                        store.undoLastRename()
+                    } label: {
+                        Label("Undo Rename", systemImage: "arrow.uturn.backward")
+                    }
+                    .disabled(!store.canUndo || store.isWorking)
                 }
             }
         }
@@ -114,6 +148,115 @@ struct ContentView: View {
     }
 }
 
+// MARK: - Guided flow
+
+/// Always tells the user the next step and gives one button to do it:
+/// 1 Add clips -> 2 Organize Now -> 3 Review names -> 4 Search & use.
+struct NextStepBanner: View {
+    @EnvironmentObject private var store: LibraryStore
+    @Binding var section: AppSection?
+
+    private var reviewCount: Int {
+        store.data.clips.filter { $0.status == .needsReview }.count
+    }
+
+    private var pendingCount: Int {
+        store.data.clips.filter {
+            [.discovered, .stale, .failed].contains($0.status)
+        }.count
+    }
+
+    /// 1...4, the step the user is on now.
+    private var currentStep: Int {
+        if store.data.clips.isEmpty { return 1 }
+        if reviewCount > 0 { return 3 }
+        if pendingCount > 0 { return 2 }
+        return 4
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                stepLabel(1, "Add clips")
+                stepLabel(2, "Organize Now")
+                stepLabel(3, "Review names")
+                stepLabel(4, "Search & use")
+                Spacer()
+                nextButton
+            }
+            HStack(spacing: 8) {
+                Text(store.statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+                if let aiNote = store.aiNote {
+                    Label(aiNote, systemImage: "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    private func stepLabel(_ number: Int, _ title: String) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: number < currentStep
+                  ? "checkmark.circle.fill"
+                  : (number == currentStep ? "\(number).circle.fill" : "\(number).circle"))
+                .foregroundStyle(number <= currentStep
+                                 ? Color.accentColor : Color.secondary)
+            Text(title)
+                .font(.caption)
+                .fontWeight(number == currentStep ? .semibold : .regular)
+                .foregroundStyle(number == currentStep
+                                 ? Color.primary : Color.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var nextButton: some View {
+        switch currentStep {
+        case 1:
+            Button {
+                presentAddPanel(store: store)
+            } label: {
+                Label("Add Clips", systemImage: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isWorking)
+        case 2:
+            Button {
+                Task { await store.organizeNow() }
+            } label: {
+                Label("Organize Now", systemImage: "wand.and.stars")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isWorking)
+        case 3:
+            Button {
+                section = .review
+            } label: {
+                Label("Review \(reviewCount) clip\(reviewCount == 1 ? "" : "s")",
+                      systemImage: "checkmark.seal")
+            }
+            .buttonStyle(.borderedProminent)
+        default:
+            Button {
+                section = .library
+            } label: {
+                Label("Search Clips", systemImage: "magnifyingglass")
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+}
+
 // MARK: - Library
 
 struct LibraryView: View {
@@ -121,6 +264,7 @@ struct LibraryView: View {
     @State private var searchText = ""
     @State private var categoryFilter = "All"
     @State private var selectedID: UUID?
+    @State private var inspectorShown = true
 
     private var categories: [String] {
         ["All"] + Array(Set(store.data.clips.map { $0.category })).sorted()
@@ -133,10 +277,12 @@ struct LibraryView: View {
             guard categoryOK else { return false }
             if query.isEmpty { return true }
             let haystack = ([clip.currentFilename, clip.originalFilename, clip.category,
-                             clip.subject ?? "", clip.place ?? "", clip.shotType ?? ""]
-                            + clip.tags)
+                             clip.subject ?? "", clip.place ?? "", clip.shotType ?? "",
+                             clip.action ?? "", clip.clipDescription ?? ""]
+                            + clip.tags + clip.objects)
                 .joined(separator: " ")
                 .lowercased()
+                .replacingOccurrences(of: "_", with: " ")
             return query.split(separator: " ").allSatisfy { haystack.contains($0) }
         }
     }
@@ -146,49 +292,85 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                TextField("Search clips — try overhead, table, walking", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
+        Group {
+            if store.data.clips.isEmpty {
+                ContentUnavailableView {
+                    Label("No clips yet", systemImage: "film.stack")
+                } description: {
+                    Text("Step 1: add B-roll clips or a folder. Drag them anywhere into FRAME, or choose them here.")
+                } actions: {
+                    Button("Add Clips") { presentAddPanel(store: store) }
+                        .buttonStyle(.borderedProminent)
+                }
+            } else if filtered.isEmpty {
+                ContentUnavailableView.search(text: searchText)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
+                              spacing: 14) {
+                        ForEach(filtered) { clip in
+                            ClipCard(clip: clip, isSelected: clip.id == selectedID)
+                                .onTapGesture {
+                                    selectedID = clip.id
+                                    inspectorShown = true
+                                }
+                                .onDrag {
+                                    NSItemProvider(object: clip.url as NSURL)
+                                }
+                                .contextMenu {
+                                    Button("Show in Finder") {
+                                        NSWorkspace.shared
+                                            .activateFileViewerSelecting([clip.url])
+                                    }
+                                    Button("Open in QuickTime") {
+                                        NSWorkspace.shared.open(clip.url)
+                                    }
+                                    Button("Copy Path") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(clip.path,
+                                                                       forType: .string)
+                                    }
+                                    Divider()
+                                    Button("Re-analyze") {
+                                        Task { await store.reanalyze(clipID: clip.id) }
+                                    }
+                                    .disabled(store.isWorking || !clip.isAvailable)
+                                }
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+        }
+        .searchable(text: $searchText,
+                    placement: .toolbar,
+                    prompt: "Search clips — try mug, overhead, walking")
+        .toolbar {
+            ToolbarItem(placement: .automatic) {
                 Picker("Category", selection: $categoryFilter) {
                     ForEach(categories, id: \.self) { Text($0).tag($0) }
                 }
-                .frame(width: 190)
+                .frame(width: 160)
             }
-            .padding(12)
-            Divider()
-            HStack(spacing: 0) {
-                if filtered.isEmpty {
-                    VStack(spacing: 10) {
-                        Image(systemName: "film")
-                            .font(.largeTitle)
-                            .foregroundStyle(.secondary)
-                        Text(store.data.clips.isEmpty
-                             ? "No clips yet. Drag video files or a folder here, or use Import."
-                             : "No clips match that search.")
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
-                                  spacing: 14) {
-                            ForEach(filtered) { clip in
-                                ClipCard(clip: clip, isSelected: clip.id == selectedID)
-                                    .onTapGesture { selectedID = clip.id }
-                                    .onDrag {
-                                        NSItemProvider(object: clip.url as NSURL)
-                                    }
-                            }
-                        }
-                        .padding(14)
-                    }
+            ToolbarItem(placement: .automatic) {
+                Button {
+                    inspectorShown.toggle()
+                } label: {
+                    Label("Inspector", systemImage: "sidebar.right")
                 }
-                if let clip = selected {
-                    Divider()
-                    ClipDetailView(clip: clip)
-                        .frame(width: 330)
+            }
+        }
+        .inspector(isPresented: $inspectorShown) {
+            if let clip = selected {
+                ClipDetailView(clip: clip)
+                    .inspectorColumnWidth(min: 280, ideal: 330, max: 420)
+            } else {
+                ContentUnavailableView {
+                    Label("No clip selected", systemImage: "film")
+                } description: {
+                    Text("Click a clip to preview it and see its details.")
                 }
+                .inspectorColumnWidth(min: 280, ideal: 330, max: 420)
             }
         }
     }
@@ -246,6 +428,7 @@ struct ClipCard: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(isSelected ? Color.accentColor : Color.secondary.opacity(0.25))
         )
+        .contentShape(Rectangle())
     }
 
     private var statusText: String {
@@ -267,10 +450,34 @@ struct ClipCard: View {
     }
 }
 
+/// Embedded preview using AppKit's AVPlayerView. The SwiftUI VideoPlayer
+/// used in v0.1.0 crashed on click (SIGABRT, macOS 27.3); this representable
+/// creates the player once per clip (via .id) and tears it down cleanly.
+struct ClipPlayerView: NSViewRepresentable {
+    let url: URL
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = true
+        view.player = AVPlayer(url: url)
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        // Player is created once in makeNSView; .id(clip.id) on the SwiftUI
+        // side recreates this view when the selected clip changes.
+    }
+
+    static func dismantleNSView(_ view: AVPlayerView, coordinator: ()) {
+        view.player?.pause()
+        view.player = nil
+    }
+}
+
 struct ClipDetailView: View {
     @EnvironmentObject private var store: LibraryStore
     let clip: Clip
-    @State private var player: AVPlayer?
 
     var body: some View {
         ScrollView {
@@ -280,7 +487,8 @@ struct ClipDetailView: View {
                           systemImage: "externaldrive.badge.exclamationmark")
                         .foregroundStyle(.orange)
                 } else {
-                    VideoPlayer(player: player)
+                    ClipPlayerView(url: clip.url)
+                        .id(clip.id)
                         .frame(height: 190)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
@@ -291,10 +499,19 @@ struct ClipDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if let description = clip.clipDescription {
+                    Text(description)
+                        .font(.callout)
+                }
                 detailRow("Category", clip.category)
                 detailRow("Shot", clip.shotType ?? "unknown")
-                detailRow("Movement", clip.movement ?? "unknown")
+                detailRow("Action", clip.action ?? "unknown")
                 detailRow("Subject", clip.subject ?? "unknown")
+                detailRow("Place", clip.place ?? "unknown")
+                if !clip.objects.isEmpty {
+                    detailRow("Objects", clip.objects.joined(separator: ", "))
+                }
+                detailRow("Named by", clip.aiAnalyzed ? "AI (on this Mac)" : "Basic")
                 detailRow("Confidence", String(format: "%.0f%%", clip.confidence * 100))
                 if clip.width > 0 {
                     detailRow("Size", "\(clip.width) × \(clip.height)")
@@ -320,10 +537,14 @@ struct ClipDetailView: View {
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([clip.url])
                     }
-                    Button("Copy Path") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(clip.path, forType: .string)
+                    Button("Open in QuickTime") {
+                        NSWorkspace.shared.open(clip.url)
                     }
+                    .disabled(!clip.isAvailable)
+                }
+                Button("Copy Path") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(clip.path, forType: .string)
                 }
                 Button("Re-analyze") {
                     Task { await store.reanalyze(clipID: clip.id) }
@@ -336,16 +557,13 @@ struct ClipDetailView: View {
             }
             .padding(14)
         }
-        .task(id: clip.id) {
-            player = clip.isAvailable ? AVPlayer(url: clip.url) : nil
-        }
     }
 
     private func detailRow(_ title: String, _ value: String) -> some View {
-        HStack {
+        HStack(alignment: .top) {
             Text(title).foregroundStyle(.secondary)
             Spacer()
-            Text(value)
+            Text(value).multilineTextAlignment(.trailing)
         }
         .font(.caption)
     }
@@ -362,18 +580,21 @@ struct ReviewView: View {
 
     var body: some View {
         if pending.isEmpty {
-            VStack(spacing: 10) {
-                Image(systemName: "checkmark.seal")
-                    .font(.largeTitle)
-                    .foregroundStyle(.secondary)
-                Text("Nothing to review. Add clips, then press Organize Now.")
-                    .foregroundStyle(.secondary)
+            ContentUnavailableView {
+                Label("Nothing to review", systemImage: "checkmark.seal")
+            } description: {
+                Text("Step 2: press Organize Now, then suggested names appear here for your check.")
+            } actions: {
+                Button("Organize Now") {
+                    Task { await store.organizeNow() }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.isWorking || store.data.clips.isEmpty)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(spacing: 12) {
-                    Text("Check each suggestion. Approve renames the actual file. Cancel leaves it untouched.")
+                    Text("Step 3: check each suggestion. Approve renames the actual file. Cancel leaves it untouched.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -423,6 +644,11 @@ struct ReviewRow: View {
                         .padding(.vertical, 2)
                         .background(Color.accentColor.opacity(0.18))
                         .clipShape(Capsule())
+                    if clip.aiAnalyzed {
+                        Label("AI", systemImage: "sparkles")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Text(String(format: "confidence %.0f%%", clip.confidence * 100))
                         .font(.caption)
                         .foregroundStyle(clip.isUnsure ? Color.orange : Color.secondary)
@@ -431,6 +657,10 @@ struct ReviewRow: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
+                }
+                if let description = clip.clipDescription {
+                    Text(description)
+                        .font(.callout)
                 }
                 Text("Now: \(clip.currentFilename)")
                     .font(.caption)
@@ -471,13 +701,13 @@ struct ImportView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Add B-roll clips")
+                Text("Step 1: Add B-roll clips")
                     .font(.title2.bold())
-                Text("Drag video files or folders anywhere into FRAME, or choose them here. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them.")
+                Text("Drag video files or folders anywhere into FRAME, or choose them here. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them. Then press Organize Now (step 2).")
                     .foregroundStyle(.secondary)
                 HStack {
                     Button {
-                        chooseFiles()
+                        presentAddPanel(store: store)
                     } label: {
                         Label("Choose Files or Folder", systemImage: "folder.badge.plus")
                     }
@@ -487,7 +717,7 @@ struct ImportView: View {
                     } label: {
                         Label("Organize Now", systemImage: "wand.and.stars")
                     }
-                    .disabled(store.isWorking)
+                    .disabled(store.isWorking || store.data.clips.isEmpty)
                 }
                 Divider()
                 Text("Folders")
@@ -523,20 +753,6 @@ struct ImportView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-
-    private func chooseFiles() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
-        panel.prompt = "Add to FRAME"
-        panel.message = "Choose video clips or a folder of clips."
-        if panel.runModal() == .OK {
-            let urls = panel.urls
-            Task { await store.addURLs(urls) }
-        }
-    }
 }
 
 // MARK: - Settings
@@ -547,8 +763,20 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.1.0")
+                LabeledContent("Version", value: "FRAME v0.2.0")
                 LabeledContent("Clips", value: "\(store.data.clips.count)")
+            }
+            Section("AI Naming") {
+                if let aiNote = store.aiNote {
+                    Label(aiNote, systemImage: "info.circle")
+                        .foregroundStyle(.orange)
+                } else {
+                    Label("Ready. Apple Intelligence names clips on this Mac — action, objects, shot angle, category and tags from 4 frames per clip.",
+                          systemImage: "sparkles")
+                }
+                Text("AI naming needs macOS 27 with Apple Intelligence. Without it, FRAME uses basic naming and says so. Nothing is uploaded either way.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Section("Auto Organize") {
                 Toggle("Auto Organize", isOn: .constant(false))
@@ -562,7 +790,7 @@ struct SettingsView: View {
                        isOn: suffixBinding)
                 Toggle("Always ask me to review unsure clips",
                        isOn: reviewBinding)
-                Text("Name pattern: shot_subject_place_001__original.ext — unknown parts are left out, never guessed.")
+                Text("Name pattern: shot_action_objects_001__original.ext — unknown parts are left out, never guessed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
