@@ -53,11 +53,11 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release/FRAME.app"
           test -d "$APP_PATH"
-          ditto -c -k --keepParent "$APP_PATH" FRAME-v0.2.0.zip
-          ls -lh FRAME-v0.2.0.zip
+          ditto -c -k --keepParent "$APP_PATH" FRAME-v0.2.1.zip
+          ls -lh FRAME-v0.2.1.zip
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FRAME-v0.2.0
-          path: FRAME-v0.2.0.zip
+          name: FRAME-v0.2.1
+          path: FRAME-v0.2.1.zip
