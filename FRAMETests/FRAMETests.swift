@@ -308,4 +308,43 @@ final class FRAMETests: XCTestCase {
         clip.originalFilename = ""
         XCTAssertFalse(clip.canRevertToOriginal)
     }
+
+    // MARK: - v0.2.5 bulk approve + deeper re-analyze
+
+    func testApproveEligibility() {
+        var clip = knifeClip()
+        clip.status = .needsReview
+        clip.proposedName = "side_profile_cutting_potato_knife_001__C0780.MP4"
+        XCTAssertTrue(clip.canApprove)
+        // Not waiting for review: bulk approve must skip it.
+        clip.status = .renamed
+        XCTAssertFalse(clip.canApprove)
+        clip.status = .needsReview
+        // Empty/blank suggestion: skip, never rename to nothing.
+        clip.proposedName = "   "
+        XCTAssertFalse(clip.canApprove)
+        clip.proposedName = nil
+        XCTAssertFalse(clip.canApprove)
+        // Unavailable file: skip.
+        clip.proposedName = "cutting_potato_001__C0780.MP4"
+        clip.isAvailable = false
+        XCTAssertFalse(clip.canApprove)
+    }
+
+    func testAnalysisDepthFrameCounts() {
+        XCTAssertEqual(AnalysisDepth.standard.frameCount, 4)
+        XCTAssertEqual(AnalysisDepth.deep.frameCount, 9)
+        XCTAssertEqual(AnalysisDepth.standard.fractions.count, 4)
+        XCTAssertEqual(AnalysisDepth.deep.fractions.count, 9)
+        // Fractions stay inside the clip and in order, and the deep
+        // pass covers more of the clip than the standard pass.
+        for depth in [AnalysisDepth.standard, .deep] {
+            XCTAssertTrue(depth.fractions.allSatisfy { $0 > 0 && $0 < 1 })
+            XCTAssertEqual(depth.fractions, depth.fractions.sorted())
+        }
+        XCTAssertLessThan(AnalysisDepth.deep.fractions.first ?? 1,
+                          AnalysisDepth.standard.fractions.first ?? 0)
+        XCTAssertGreaterThan(AnalysisDepth.deep.fractions.last ?? 0,
+                             AnalysisDepth.standard.fractions.last ?? 1)
+    }
 }

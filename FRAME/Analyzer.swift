@@ -27,6 +27,32 @@ struct AnalysisResult: Sendable {
     var aiError: String?
 }
 
+/// How many frames analysis looks at. First pass (Organize Now) is
+/// quick: 4 frames. Re-analyze is the deeper look the user asked for
+/// when a name is wrong: 9 frames spread across the whole clip, so
+/// the AI sees more of what happens before naming it again.
+enum AnalysisDepth {
+    case standard
+    case deep
+
+    var frameCount: Int {
+        switch self {
+        case .standard: return 4
+        case .deep: return 9
+        }
+    }
+
+    /// Sample positions as fractions of the clip duration, in order.
+    var fractions: [Double] {
+        switch self {
+        case .standard:
+            return [0.15, 0.40, 0.65, 0.90]
+        case .deep:
+            return (0..<9).map { 0.05 + Double($0) * 0.1125 }
+        }
+    }
+}
+
 enum Analyzer {
     static func metadata(of url: URL) async -> ClipMetadata {
         let asset = AVURLAsset(url: url)
@@ -50,8 +76,10 @@ enum Analyzer {
         return result
     }
 
-    /// Extracts frames at 15%, 40%, 65% and 90% of the clip.
-    static func sampleFrames(of url: URL, duration: Double) -> [CGImage] {
+    /// Extracts frames spread across the clip: 4 on the first pass,
+    /// 9 on a deeper re-analyze. Very short clips get one frame.
+    static func sampleFrames(of url: URL, duration: Double,
+                             depth: AnalysisDepth = .standard) -> [CGImage] {
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -59,7 +87,7 @@ enum Analyzer {
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)
         generator.requestedTimeToleranceAfter = CMTime(seconds: 0.5, preferredTimescale: 600)
 
-        let fractions: [Double] = duration > 1 ? [0.15, 0.40, 0.65, 0.90] : [0.5]
+        let fractions: [Double] = duration > 1 ? depth.fractions : [0.5]
         var frames: [CGImage] = []
         for fraction in fractions {
             let time = CMTime(seconds: max(0.1, duration * fraction), preferredTimescale: 600)
@@ -118,16 +146,22 @@ enum Analyzer {
 
     // MARK: - Contact sheet for AI naming
 
-    /// Combines up to 4 frames into one 2x2 contact sheet (1280x720),
-    /// in clip order: top-left, top-right, bottom-left, bottom-right.
-    /// Dark/log frames are lifted first so the model can read them.
-    /// This exact approach was proven on the user's clip via the fm CLI.
+    /// Combines frames into one contact sheet (1280x720, the size
+    /// proven with the on-device model), in clip order, left to
+    /// right, top to bottom: 2x2 for the standard 4 frames, 3x3
+    /// for the deeper 9-frame re-analyze. One sheet = one image
+    /// attachment, so the deeper look stays inside the model's
+    /// context limit; each cell is smaller, but the AI sees the
+    /// action across more of the clip. Dark/log frames are lifted
+    /// first so the model can read them.
     static func contactSheet(frames: [CGImage]) -> CGImage? {
         guard !frames.isEmpty else { return nil }
-        let cellW = 640
-        let cellH = 360
-        let width = cellW * 2
-        let height = cellH * 2
+        let columns = frames.count > 4 ? 3 : 2
+        let rows = frames.count > 4 ? 3 : 2
+        let width = 1280
+        let height = 720
+        let cellW = width / columns
+        let cellH = height / rows
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil, width: width, height: height,
@@ -136,12 +170,14 @@ enum Analyzer {
         else { return nil }
         context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        // CGContext origin is bottom-left; place frame 0 top-left.
-        let origins = [(0, cellH), (cellW, cellH), (0, 0), (cellW, 0)]
-        for (index, frame) in frames.prefix(4).enumerated() {
+        // CGContext origin is bottom-left; frame 0 goes top-left.
+        for (index, frame) in frames.prefix(columns * rows).enumerated() {
             let lifted = liftDarkFrame(frame)
-            let (ox, oy) = origins[index]
-            let cell = CGRect(x: ox, y: oy, width: cellW, height: cellH)
+            let column = index % columns
+            let rowFromTop = index / columns
+            let originY = height - (rowFromTop + 1) * cellH
+            let cell = CGRect(x: column * cellW, y: originY,
+                              width: cellW, height: cellH)
             context.saveGState()
             context.clip(to: cell)
             context.draw(lifted, in: aspectFillRect(imageSize: CGSize(

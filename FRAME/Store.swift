@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 
-/// Persistent library store. v0.2.4 uses a Codable JSON file in Application
+/// Persistent library store. v0.2.5 uses a Codable JSON file in Application
 /// Support (portable, easy to inspect and export). The store is kept behind
 /// this type so a SQLite implementation can replace it later without
 /// changing the views.
@@ -261,18 +261,12 @@ final class LibraryStore: ObservableObject {
             : "Removed \(removed) clips from library. The files themselves were not touched."
     }
 
-    /// Clips that have never had real AI naming (e.g. processed by
-    /// v0.1.0 basic naming). Shown in the banner with a Re-analyze button.
-    var clipsNeedingAI: [Clip] {
-        data.clips.filter { $0.needsAIAnalysis && $0.isAvailable && ![.renamed, .cancelled].contains($0.status) }
-    }
-
     // MARK: - Organize
 
     func organizeNow() async {
         guard !isWorking else { return }
         // Re-scan known folders for new clips. This is manual only;
-        // Auto Organize is OFF and no monitoring runs in v0.2.4.
+        // Auto Organize is OFF and no monitoring runs in v0.2.5.
         for folder in data.folders where folder.isAvailable {
             scan(folder: folder)
         }
@@ -287,7 +281,7 @@ final class LibraryStore: ObservableObject {
             .filter { $0.isPendingOrganize(aiReady: aiReady) }
             .map { $0.id }
         let skipped = data.clips.count - pendingIDs.count
-        await runAnalysis(ids: pendingIDs, skipped: skipped)
+        await runAnalysis(ids: pendingIDs, skipped: skipped, depth: .standard)
     }
 
     /// Re-runs analysis on clips that never got real AI naming.
@@ -309,10 +303,11 @@ final class LibraryStore: ObservableObject {
                 : "Every clip already has AI naming. Nothing to re-analyze."
             return
         }
-        await runAnalysis(ids: ids, skipped: data.clips.count - ids.count)
+        await runAnalysis(ids: ids, skipped: data.clips.count - ids.count, depth: .deep)
     }
 
-    private func runAnalysis(ids: [UUID], skipped: Int) async {
+    private func runAnalysis(ids: [UUID], skipped: Int,
+                             depth: AnalysisDepth) async {
         guard !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
@@ -327,8 +322,10 @@ final class LibraryStore: ObservableObject {
                 save()
                 return
             }
-            statusMessage = "Analyzing clip \(offset + 1) of \(ids.count)..."
-            let outcome = await process(clipID: id)
+            statusMessage = depth == .deep
+                ? "Re-analyzing clip \(offset + 1) of \(ids.count) with a deeper look (\(depth.frameCount) frames)..."
+                : "Analyzing clip \(offset + 1) of \(ids.count)..."
+            let outcome = await process(clipID: id, depth: depth)
             if outcome.usedAI { aiUsed += 1 }
             if outcome.aiFailed { aiFailed += 1 }
             processed += 1
@@ -358,7 +355,7 @@ final class LibraryStore: ObservableObject {
             statusMessage = "Selected clips are unavailable. Nothing re-analyzed."
             return
         }
-        await runAnalysis(ids: ids, skipped: clipIDs.count - ids.count)
+        await runAnalysis(ids: ids, skipped: clipIDs.count - ids.count, depth: .deep)
     }
 
     func cancelOrganize() {
@@ -373,11 +370,11 @@ final class LibraryStore: ObservableObject {
         if let index = data.clips.firstIndex(where: { $0.id == clipID }) {
             data.clips[index].status = .discovered
         }
-        _ = await process(clipID: clipID)
+        _ = await process(clipID: clipID, depth: .deep)
         save()
         if let clip = data.clips.first(where: { $0.id == clipID }),
            clip.status == .needsReview {
-            statusMessage = "Re-analyzed. Check the Review tab."
+            statusMessage = "Re-analyzed with a deeper look (9 frames). Check the Review tab."
         } else if let clip = data.clips.first(where: { $0.id == clipID }),
                   let error = clip.errorMessage {
             statusMessage = error
@@ -387,7 +384,8 @@ final class LibraryStore: ObservableObject {
     }
 
     @discardableResult
-    private func process(clipID: UUID) async -> (usedAI: Bool, aiFailed: Bool) {
+    private func process(clipID: UUID,
+                         depth: AnalysisDepth) async -> (usedAI: Bool, aiFailed: Bool) {
         guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else {
             return (false, false)
         }
@@ -409,14 +407,17 @@ final class LibraryStore: ObservableObject {
         let clipIDForThumb = clipID
         let useAI = AIAnalyzer.isReady
         let outcome = await Task.detached(priority: .userInitiated) { () -> (AnalysisResult, String?)? in
-            let frames = Analyzer.sampleFrames(of: url, duration: meta.duration)
+            let frames = Analyzer.sampleFrames(of: url, duration: meta.duration,
+                                               depth: depth)
             guard !frames.isEmpty else { return nil }
             var analysis = Analyzer.analyze(frames: frames)
-            // Real AI naming: 4 frames as one contact sheet, on-device.
+            // Real AI naming: frames as one contact sheet, on-device
+            // (4 standard, 9 on a deeper re-analyze).
             // One clip at a time; failure falls back to Vision per clip.
             if useAI, let sheet = Analyzer.contactSheet(frames: frames) {
                 do {
-                    let ai = try await AIAnalyzer.analyze(contactSheet: sheet)
+                    let ai = try await AIAnalyzer.analyze(
+                        contactSheet: sheet, frameCount: frames.count)
                     analysis.category = ai.category
                     analysis.tags = ai.tags
                     analysis.subject = ai.subject
@@ -575,13 +576,20 @@ final class LibraryStore: ObservableObject {
 
     // MARK: - Review actions
 
-    func approve(clipID: UUID, editedName: String) {
-        guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else { return }
+    /// Approves one clip. Returns the new filename on success.
+    /// Shared by single Approve and bulk Approve All/Selected, so
+    /// collision safety and the folder-permission grant behave
+    /// identically however many clips are approved at once.
+    @discardableResult
+    private func approveOne(clipID: UUID,
+                            editedName: String) -> Result<String, Error> {
+        guard let index = data.clips.firstIndex(where: { $0.id == clipID }) else {
+            return .failure(RenameError.clipNotFound)
+        }
         var clip = data.clips[index]
         let desired = editedName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !desired.isEmpty else {
-            statusMessage = "Name is empty. Nothing renamed."
-            return
+            return .failure(RenameError.emptyName)
         }
         // Keep the original extension, whatever was typed.
         var finalDesired = desired
@@ -610,12 +618,64 @@ final class LibraryStore: ObservableObject {
             clip.status = .renamed
             clip.errorMessage = nil
             data.clips[index] = clip
-            save()
-            statusMessage = "Renamed to \(newURL.lastPathComponent)"
+            return .success(newURL.lastPathComponent)
         } catch {
             data.clips[index].errorMessage = error.localizedDescription
-            statusMessage = error.localizedDescription
+            return .failure(error)
+        }
+    }
+
+    func approve(clipID: UUID, editedName: String) {
+        switch approveOne(clipID: clipID, editedName: editedName) {
+        case .success(let newName):
             save()
+            statusMessage = "Renamed to \(newName)"
+        case .failure(let error):
+            save()
+            statusMessage = error.localizedDescription
+        }
+    }
+
+    /// Bulk approve (Review: Approve All / Approve Selected). Uses
+    /// each row's edited name when given, otherwise the suggestion.
+    /// Clips not waiting for review, unavailable, or with an empty
+    /// name are skipped and counted; failures keep their error on
+    /// the clip and stay in Review. The folder-permission grant is
+    /// asked once per folder (the grant is stored and reused).
+    func approveMany(clipIDs: [UUID], editedNames: [UUID: String]) {
+        guard !isWorking else { return }
+        refreshAvailability()
+        var approved = 0
+        var skipped = 0
+        var failures: [String] = []
+        for id in clipIDs {
+            guard let clip = data.clips.first(where: { $0.id == id }),
+                  clip.canApprove else {
+                skipped += 1
+                continue
+            }
+            let name = editedNames[id] ?? clip.proposedName ?? ""
+            switch approveOne(clipID: id, editedName: name) {
+            case .success:
+                approved += 1
+            case .failure(let error):
+                failures.append(error.localizedDescription)
+            }
+        }
+        save()
+        if approved > 0 {
+            var message = approved == 1
+                ? "Approved and renamed 1 clip."
+                : "Approved and renamed \(approved) clips."
+            if skipped > 0 { message += " \(skipped) skipped." }
+            if !failures.isEmpty {
+                message += " \(failures.count) could not be renamed and stayed in Review."
+            }
+            statusMessage = message
+        } else if let failure = failures.first {
+            statusMessage = failure
+        } else {
+            statusMessage = "Nothing approved. Clips must be waiting in Review with a name."
         }
     }
 

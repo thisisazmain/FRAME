@@ -77,6 +77,14 @@ struct Clip: Identifiable, Codable, Equatable {
             && currentFilename != originalFilename
     }
 
+    /// Whether this clip can be approved in Review (single or bulk):
+    /// waiting for review, file present, and a non-empty suggested name.
+    var canApprove: Bool {
+        status == .needsReview && isAvailable
+            && !(proposedName ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     func isPendingOrganize(aiReady: Bool) -> Bool {
         guard isAvailable else { return false }
         if [.discovered, .stale, .failed].contains(status) { return true }

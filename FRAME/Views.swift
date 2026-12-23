@@ -49,6 +49,13 @@ func presentAddPanel(store: LibraryStore) {
 struct ContentView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var section: AppSection? = .library
+    /// Search-focus plumbing: the banner "Search Clips" button and
+    /// Cmd+F bump the request and switch to Library; LibraryView
+    /// focuses its field when it sees an unhandled request. A plain
+    /// notification was lost when LibraryView did not exist yet
+    /// (switching from Review/Import), so the field never focused.
+    @State private var searchFocusRequest = 0
+    @State private var handledSearchFocusRequest = 0
 
     var body: some View {
         NavigationSplitView {
@@ -72,7 +79,7 @@ struct ContentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.2.4")
+                    Text("FRAME v0.2.5")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Text("Auto Organize: OFF")
@@ -87,12 +94,15 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
         } detail: {
             VStack(spacing: 0) {
-                NextStepBanner(section: $section)
+                NextStepBanner(section: $section,
+                               searchFocusRequest: $searchFocusRequest)
                 Divider()
                 Group {
                     switch section ?? .library {
                     case .library:
-                        LibraryView()
+                        LibraryView(
+                            searchFocusRequest: searchFocusRequest,
+                            handledSearchFocusRequest: $handledSearchFocusRequest)
                     case .review:
                         ReviewView()
                     case .importClips:
@@ -162,6 +172,11 @@ struct ContentView: View {
             if newValue == nil { section = .library }
         }
         .onAppear { store.refreshAINote() }
+        .onReceive(NotificationCenter.default
+            .publisher(for: .frameFocusSearch)) { _ in
+            section = .library
+            searchFocusRequest += 1
+        }
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
             handleDrop(providers)
         }
@@ -203,6 +218,7 @@ struct ContentView: View {
 struct NextStepBanner: View {
     @EnvironmentObject private var store: LibraryStore
     @Binding var section: AppSection?
+    @Binding var searchFocusRequest: Int
 
     private var reviewCount: Int {
         store.data.clips.filter { $0.status == .needsReview }.count
@@ -249,15 +265,6 @@ struct NextStepBanner: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
-                    if !store.clipsNeedingAI.isEmpty {
-                        Button {
-                            Task { await store.reanalyzeAll() }
-                        } label: {
-                            Label("Re-analyze \(store.clipsNeedingAI.count) clip\(store.clipsNeedingAI.count == 1 ? "" : "s") without AI naming",
-                                  systemImage: "sparkles")
-                        }
-                        .controlSize(.small)
-                    }
                 }
                 Spacer()
             }
@@ -320,6 +327,7 @@ struct NextStepBanner: View {
         default:
             Button {
                 section = .library
+                searchFocusRequest += 1
             } label: {
                 Label("Search Clips", systemImage: "magnifyingglass")
             }
@@ -332,6 +340,8 @@ struct NextStepBanner: View {
 
 struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
+    var searchFocusRequest: Int = 0
+    @Binding var handledSearchFocusRequest: Int
     @State private var searchText = ""
     @State private var categoryFilter = "All"
     /// Multi-selection: Cmd+click toggles, Shift+click selects a range,
@@ -392,6 +402,18 @@ struct LibraryView: View {
             Divider()
             libraryContent
         }
+        .onAppear { focusSearchIfRequested() }
+        .onChange(of: searchFocusRequest) { _, _ in
+            focusSearchIfRequested()
+        }
+    }
+
+    /// Banner "Search Clips" / Cmd+F: focus the field ready to type,
+    /// whether Library was already showing or just switched to.
+    private func focusSearchIfRequested() {
+        guard searchFocusRequest != handledSearchFocusRequest else { return }
+        handledSearchFocusRequest = searchFocusRequest
+        DispatchQueue.main.async { searchFocused = true }
     }
 
     /// Always-visible search: finding clips is the point of FRAME,
@@ -401,7 +423,7 @@ struct LibraryView: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField("Search clips — try 'holding knife'",
+                TextField("Search clips",
                           text: $searchText)
                     .textFieldStyle(.plain)
                     .focused($searchFocused)
@@ -455,7 +477,7 @@ struct LibraryView: View {
                 ContentUnavailableView {
                     Label("No matching clips", systemImage: "magnifyingglass")
                 } description: {
-                    Text(isSearching ? "No clip matches \"\(searchText)\". Try fewer or different words — for example \"knife\" or \"cutting potato\"." : "Nothing matches the current category.")
+                    Text(isSearching ? "No clip matches \"\(searchText)\". Try fewer or different words." : "Nothing matches the current category.")
                 } actions: {
                     Button("Clear Search and Category") {
                         searchText = ""
@@ -579,10 +601,6 @@ struct LibraryView: View {
                  ? "The file will be renamed back to its original name. If that name is taken, a numbered suffix is used — nothing is overwritten."
                  : "\(pendingRevertIDs.count) files will be renamed back to their original names. If a name is taken, a numbered suffix is used — nothing is overwritten.")
         }
-        .onReceive(NotificationCenter.default
-            .publisher(for: .frameFocusSearch)) { _ in
-            searchFocused = true
-        }
         .toolbar {
             ToolbarItem(placement: .automatic) {
                 Button {
@@ -650,24 +668,9 @@ struct LibraryView: View {
             Label("\(selectedIDs.count) clips selected",
                   systemImage: "checkmark.circle")
                 .font(.headline)
-            Text("Bulk actions apply to every selected clip. Removing from the library never touches the files.")
+            Text("Use the bar at the bottom of the Library to re-analyze, revert, or remove the selected clips. Removing from the library never touches the files.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Button("Re-analyze Selected") {
-                let ids = selectedClips.map { $0.id }
-                Task { await store.reanalyze(clipIDs: ids) }
-            }
-            .disabled(store.isWorking)
-            Button("Revert to Original Names") {
-                pendingRevertIDs = selectedClips
-                    .filter { $0.canRevertToOriginal }
-                    .map { $0.id }
-            }
-            .disabled(store.isWorking
-                      || !selectedClips.contains { $0.canRevertToOriginal })
-            Button("Remove from Library", role: .destructive) {
-                pendingRemovalIDs = selectedClips.map { $0.id }
-            }
             Button("Clear Selection") { clearSelection() }
             Spacer()
         }
@@ -926,26 +929,24 @@ struct ClipDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
-                Button("Show in Finder") {
+                detailButton("Show in Finder", disabled: !clip.isAvailable) {
                     NSWorkspace.shared.activateFileViewerSelecting([clip.url])
                 }
-                .disabled(!clip.isAvailable)
-                Button("Open in QuickTime") {
+                detailButton("Open in QuickTime", disabled: !clip.isAvailable) {
                     NSWorkspace.shared.open(clip.url)
                 }
-                .disabled(!clip.isAvailable)
-                Button("Copy Path") {
+                detailButton("Copy Path") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(clip.path, forType: .string)
                 }
-                Button("Re-analyze") {
+                detailButton("Re-analyze", disabled: store.isWorking || !clip.isAvailable) {
                     Task { await store.reanalyze(clipID: clip.id) }
                 }
-                .disabled(store.isWorking || !clip.isAvailable)
                 if clip.canRevertToOriginal {
                     Button("Revert to Original Name") {
                         showRevertConfirm = true
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .disabled(store.isWorking || !clip.isAvailable)
                     .confirmationDialog(
                         "Revert to original name?",
@@ -962,6 +963,7 @@ struct ClipDetailView: View {
                 Button("Remove from Library", role: .destructive) {
                     showRemoveConfirm = true
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .disabled(store.isWorking)
                 .confirmationDialog(
                     "Remove from library?",
@@ -984,6 +986,13 @@ struct ClipDetailView: View {
         }
     }
 
+    private func detailButton(_ title: String, disabled: Bool = false,
+                              action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .disabled(disabled)
+    }
+
     private func detailRow(_ title: String, _ value: String) -> some View {
         HStack(alignment: .top) {
             Text(title).foregroundStyle(.secondary)
@@ -998,9 +1007,19 @@ struct ClipDetailView: View {
 
 struct ReviewView: View {
     @EnvironmentObject private var store: LibraryStore
+    /// Checkbox selection for Approve Selected, plus each row's
+    /// edited name lifted here so bulk approve uses what the user
+    /// typed, not just the original suggestion.
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var editedNames: [UUID: String] = [:]
+    @State private var pendingBulkIDs: [UUID] = []
 
     private var pending: [Clip] {
         store.data.clips.filter { $0.status == .needsReview }
+    }
+
+    private var selectedPending: [Clip] {
+        pending.filter { selectedIDs.contains($0.id) }
     }
 
     var body: some View {
@@ -1008,45 +1027,128 @@ struct ReviewView: View {
             ContentUnavailableView {
                 Label("Nothing to review", systemImage: "checkmark.seal")
             } description: {
-                Text("Step 2: press Organize Now, then suggested names appear here for your check.")
-            } actions: {
-                Button("Organize Now") {
-                    Task { await store.organizeNow() }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(store.isWorking || store.data.clips.isEmpty)
+                Text("Press Organize Now above, then suggested names appear here for your check.")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ScrollView {
-                VStack(spacing: 12) {
-                    Text("Step 3: check each suggestion. Approve renames the actual file. Cancel leaves it untouched.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(pending) { clip in
-                        ReviewRow(clip: clip)
+            VStack(spacing: 0) {
+                reviewHeader
+                Divider()
+                ScrollView {
+                    VStack(spacing: 12) {
+                        Text("Step 3: check each suggestion. Approve renames the actual file. Re-analyze takes a deeper look (9 frames) and suggests a new name. Cancel leaves the file untouched.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        ForEach(pending) { clip in
+                            ReviewRow(
+                                clip: clip,
+                                isSelected: selectedIDs.contains(clip.id),
+                                editedName: editedNameBinding(for: clip),
+                                onToggleSelect: { toggleSelect(clip.id) })
+                        }
                     }
+                    .padding(14)
                 }
-                .padding(14)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: pending.map { $0.id }) { _, ids in
+                // Approved/cancelled clips leave Review; selection and
+                // edited names must not linger for clips that are gone.
+                selectedIDs.formIntersection(Set(ids))
+                editedNames = editedNames.filter { ids.contains($0.key) }
+            }
+            .confirmationDialog(
+                pendingBulkIDs.count == 1
+                    ? "Approve and rename 1 clip?"
+                    : "Approve and rename \(pendingBulkIDs.count) clips?",
+                isPresented: Binding(
+                    get: { !pendingBulkIDs.isEmpty },
+                    set: { if !$0 { pendingBulkIDs = [] } })
+            ) {
+                Button("Approve \(pendingBulkIDs.count) Clip\(pendingBulkIDs.count == 1 ? "" : "s")") {
+                    store.approveMany(clipIDs: pendingBulkIDs,
+                                      editedNames: editedNames)
+                    selectedIDs.subtract(pendingBulkIDs)
+                    pendingBulkIDs = []
+                }
+                Button("Cancel", role: .cancel) { pendingBulkIDs = [] }
+            } message: {
+                Text("The actual files will be renamed to the names shown. If a name is taken, a numbered suffix is used — nothing is overwritten. Undo Rename in the toolbar reverses the last rename; Revert to Original Name works per clip afterwards.")
+            }
         }
+    }
+
+    private var reviewHeader: some View {
+        HStack(spacing: 12) {
+            Toggle(isOn: Binding(
+                get: { !pending.isEmpty
+                    && selectedPending.count == pending.count },
+                set: { selectAll in
+                    selectedIDs = selectAll
+                        ? Set(pending.map { $0.id }) : []
+                })) {
+                Text(pending.count == 1
+                     ? "1 clip to review"
+                     : "\(pending.count) clips to review")
+                    .font(.headline)
+            }
+            .toggleStyle(.checkbox)
+            .help("Select all clips in Review")
+            if !selectedPending.isEmpty {
+                Text("\(selectedPending.count) selected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Approve Selected") {
+                pendingBulkIDs = selectedPending.map { $0.id }
+            }
+            .disabled(store.isWorking || selectedPending.isEmpty)
+            Button("Approve All") {
+                pendingBulkIDs = pending.map { $0.id }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isWorking || pending.isEmpty)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private func toggleSelect(_ id: UUID) {
+        if selectedIDs.contains(id) {
+            selectedIDs.remove(id)
+        } else {
+            selectedIDs.insert(id)
+        }
+    }
+
+    private func editedNameBinding(for clip: Clip) -> Binding<String> {
+        Binding(
+            get: { editedNames[clip.id]
+                ?? clip.proposedName ?? clip.currentFilename },
+            set: { editedNames[clip.id] = $0 })
     }
 }
 
 struct ReviewRow: View {
     @EnvironmentObject private var store: LibraryStore
     let clip: Clip
-    @State private var editedName: String
-
-    init(clip: Clip) {
-        self.clip = clip
-        _editedName = State(initialValue: clip.proposedName ?? clip.currentFilename)
-    }
+    let isSelected: Bool
+    @Binding var editedName: String
+    var onToggleSelect: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .top, spacing: 14) {
+            Toggle(isOn: Binding(
+                get: { isSelected },
+                set: { _ in onToggleSelect() })) {
+                EmptyView()
+            }
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .help("Select for Approve Selected")
+            .padding(.top, 2)
             ZStack {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color.secondary.opacity(0.15))
@@ -1113,6 +1215,11 @@ struct ReviewRow: View {
                         store.cancel(clipID: clip.id)
                     }
                     .disabled(store.isWorking)
+                    Button("Re-analyze") {
+                        Task { await store.reanalyze(clipID: clip.id) }
+                    }
+                    .help("Look at more frames (9) and suggest a new name")
+                    .disabled(store.isWorking || !clip.isAvailable)
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([clip.url])
                     }
@@ -1121,11 +1228,19 @@ struct ReviewRow: View {
             }
         }
         .padding(12)
-        .background(Color.secondary.opacity(0.07))
+        .background(isSelected
+                    ? Color.accentColor.opacity(0.10)
+                    : Color.secondary.opacity(0.07))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(isSelected ? Color.accentColor
+                        : Color.clear, lineWidth: 1.5)
+        )
         .onChange(of: clip.proposedName) { _, newName in
-            // Re-analysis can replace the suggestion while this row
-            // is on screen; never show/approve the stale name.
+            // Re-analysis replaces the suggestion while this row is
+            // on screen; the field resets to the new name, never
+            // showing or approving the stale one.
             if let newName { editedName = newName }
         }
     }
@@ -1141,7 +1256,8 @@ struct ImportView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Step 1: Add B-roll clips")
                     .font(.title3.weight(.semibold))
-                Text("Drag video files or folders anywhere into FRAME, or choose them here. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them. Then press Organize Now (step 2).")
+                Text("Drag video files or folders anywhere into FRAME, or choose them here. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them. Then press Organize Now (step 2, top).")
+                    .font(.callout)
                     .foregroundStyle(.secondary)
                 HStack {
                     Button {
@@ -1151,18 +1267,13 @@ struct ImportView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isWorking)
-                    Button {
-                        Task { await store.organizeNow() }
-                    } label: {
-                        Label("Organize Now", systemImage: "wand.and.stars")
-                    }
-                    .disabled(store.isWorking || store.data.clips.isEmpty)
                 }
                 Divider()
                 Text("Folders")
                     .font(.headline)
                 if store.data.folders.isEmpty {
                     Text("No folders added yet. External hard disk folders work too.")
+                        .font(.callout)
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(store.data.folders) { folder in
@@ -1205,7 +1316,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.2.4")
+                LabeledContent("Version", value: "FRAME v0.2.5")
                 LabeledContent("Clips", value: "\(store.data.clips.count)")
             }
             Section("AI Naming") {
@@ -1213,7 +1324,7 @@ struct SettingsView: View {
                     Label(aiNote, systemImage: "info.circle")
                         .foregroundStyle(.orange)
                 } else {
-                    Label("Ready. Apple Intelligence names clips on this Mac — action, objects, shot angle, category and tags from 4 frames per clip.",
+                    Label("Ready. Apple Intelligence names clips on this Mac — action, objects, shot angle, category and tags from 4 frames per clip (9 frames on re-analyze).",
                           systemImage: "sparkles")
                 }
                 Text("AI naming needs macOS 27 with Apple Intelligence. Without it, FRAME uses basic naming and says so. Nothing is uploaded either way.")
@@ -1247,6 +1358,11 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear { store.refreshAINote() }
+        .onReceive(NotificationCenter.default
+            .publisher(for: .frameFocusSearch)) { _ in
+            section = .library
+            searchFocusRequest += 1
+        }
     }
 
     private var suffixBinding: Binding<Bool> {

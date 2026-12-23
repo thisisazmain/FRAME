@@ -46,22 +46,28 @@ enum AIAnalyzer {
 
     static var isReady: Bool { unavailableReason() == nil }
 
-    /// Analyzes one 2x2 contact sheet. Throws on model errors so the
-    /// caller can fall back per clip without failing the whole run.
-    static func analyze(contactSheet: CGImage) async throws -> AIFields {
+    /// Analyzes one contact sheet (2x2 standard, 3x3 deeper
+    /// re-analyze). Throws on model errors so the caller can fall
+    /// back per clip without failing the whole run.
+    static func analyze(contactSheet: CGImage,
+                        frameCount: Int = 4) async throws -> AIFields {
         guard #available(macOS 27.0, *) else {
             throw AIAnalyzerError.unavailable
         }
-        return try await analyze27(contactSheet: contactSheet)
+        return try await analyze27(contactSheet: contactSheet,
+                                   frameCount: frameCount)
     }
 
     @available(macOS 27.0, *)
-    private static func analyze27(contactSheet: CGImage) async throws -> AIFields {
+    private static func analyze27(contactSheet: CGImage,
+                                  frameCount: Int) async throws -> AIFields {
+        let layout = frameCount > 4
+            ? "9 frames in a 3 by 3 grid, in order left to right, top to bottom"
+            : "4 frames in order from a single clip (top-left, top-right, bottom-left, bottom-right)"
         let session = LanguageModelSession(instructions: """
             You name B-roll video clips for a filmmaker so shots can be \
-            found while editing. You are shown one image containing 4 \
-            frames in order from a single clip (top-left, top-right, \
-            bottom-left, bottom-right). Describe only what is visible. \
+            found while editing. You are shown one image containing \
+            \(layout) from a single clip. Describe only what is visible. \
             Never invent details, people, places, or actions that are not \
             clearly shown. If something is unclear, say "unknown". Use \
             short lowercase words separated by underscores for shotAngle, \
@@ -102,7 +108,7 @@ enum AIAnalyzer {
             options: GenerationOptions(samplingMode: .greedy)
         ) {
             """
-            These 4 frames are in order from one video clip. What is the \
+            These frames are in order from one video clip. What is the \
             subject doing across the frames, which SPECIFIC objects are \
             involved (knife, potato, mug — never just "object"), what \
             is the shot angle, and where is it? For the shot angle, \

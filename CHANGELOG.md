@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.2.5 — 2026-12-23
+
+From the v0.2.4 real-Mac test (all working):
+
+- **Approve All / Approve Selected:** Review header now has a
+  select-all checkbox, per-row checkboxes, and Approve Selected /
+  Approve All buttons with a confirmation showing the count. Bulk
+  approve uses each row's edited name, is collision-safe, reuses the
+  folder-permission grant (asked once per folder), and reports
+  approved/skipped/failed. Disabled while analyzing.
+- **Re-analyze in Review, deeper:** each Review row has a Re-analyze
+  button beside Cancel. Every re-analyze (Review, clip menu,
+  selection bar, toolbar menu) now samples 9 frames spread across
+  the clip as one 3x3 contact sheet instead of 4, so the AI sees
+  more of the action before naming again; the name field resets to
+  the new suggestion. First-pass Organize Now stays at 4 frames.
+- **Search Clips button focuses search:** the banner button (and
+  Cmd+F from any section) switches to Library and puts the cursor
+  in the search field, ready to type. Placeholder is now just
+  "Search clips".
+- **Polish:** duplicate buttons removed (banner Re-analyze button,
+  Import Organize Now, Review empty-state Organize Now, inspector
+  bulk buttons that duplicated the selection bar); detail-panel
+  buttons share one alignment; Import typography matched to the
+  rest of the app.
+- Visible version label: FRAME v0.2.5. Auto Organize still OFF.
+
 ## v0.2.4 — 2026-12-23
 
 From the v0.2.3 real-Mac test (naming now good: holding_knife,
