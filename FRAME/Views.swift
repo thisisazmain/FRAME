@@ -425,7 +425,7 @@ struct ReviewRow: View {
                         .clipShape(Capsule())
                     Text(String(format: "confidence %.0f%%", clip.confidence * 100))
                         .font(.caption)
-                        .foregroundStyle(clip.isUnsure ? .orange : .secondary)
+                        .foregroundStyle(clip.isUnsure ? Color.orange : Color.secondary)
                     if clip.isUnsure {
                         Text("Unsure — please check")
                             .font(.caption)
@@ -500,7 +500,7 @@ struct ImportView: View {
                         HStack {
                             Image(systemName: folder.isAvailable
                                   ? "folder" : "externaldrive.badge.exclamationmark")
-                                .foregroundStyle(folder.isAvailable ? .primary : .orange)
+                                .foregroundStyle(folder.isAvailable ? Color.primary : Color.orange)
                             VStack(alignment: .leading) {
                                 Text(folder.name)
                                 Text(folder.isAvailable ? folder.path
