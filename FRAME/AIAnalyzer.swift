@@ -67,7 +67,23 @@ enum AIAnalyzer {
             short lowercase words separated by underscores for shotAngle, \
             action, subject, objects, place, and tags. The action must \
             capture what happens across the frames, for example \
-            "working_laptop_drinking" or "walking_towards_camera".
+            "working_laptop_drinking" or "walking_towards_camera". \
+            Judge the shot angle from the subject's head and body \
+            orientation relative to the camera, using exactly these \
+            definitions: side_profile = the subject is seen from the \
+            side, face in profile looking toward the left or right edge \
+            of the frame, not toward the camera; front = the subject \
+            faces the camera, both eyes visible looking toward the lens; \
+            three_quarter = face turned partly toward the camera, between \
+            front and side_profile; overhead = camera looks down from \
+            above the subject; top_down = camera points straight down at \
+            a surface; close_up = subject fills most of the frame; \
+            wide = subject is small in a large space; medium = subject \
+            shown from about the waist up; low_angle = camera below the \
+            subject looking up; high_angle = camera above looking down at \
+            an angle; over_shoulder = shot from behind the subject's \
+            shoulder. A person sitting sideways at a desk is side_profile, \
+            never front. If the angle truly cannot be told, use "unknown".
             """)
         let response = try await session.respond(
             generating: GenerableClipAnalysis.self,
@@ -76,8 +92,10 @@ enum AIAnalyzer {
             """
             These 4 frames are in order from one video clip. What is the \
             subject doing across the frames, which objects are involved, \
-            what is the shot angle, and where is it? Fill every field. \
-            Use "unknown" rather than guessing.
+            what is the shot angle, and where is it? For the shot angle, \
+            look at which way the subject's face and body point: toward \
+            the camera means front, toward the side of the frame means \
+            side_profile. Fill every field. Use "unknown" rather than guessing.
             """
             Attachment(contactSheet)
         }
@@ -149,7 +167,7 @@ enum GenerableConfidence: String {
 @available(macOS 27.0, *)
 @Generable
 struct GenerableClipAnalysis {
-    @Guide(description: "Shot angle in lowercase underscore words, one of: side_profile, front, overhead, top_down, close_up, wide, medium, low_angle, high_angle, over_shoulder, unknown")
+    @Guide(description: "Shot angle judged by head/body orientation, one of: side_profile (seen from the side, face in profile looking to frame edge), front (facing camera, both eyes toward lens), three_quarter (partly toward camera), overhead, top_down, close_up, wide, medium, low_angle, high_angle, over_shoulder, unknown")
     var shotAngle: String
 
     @Guide(description: "What the subject does across the frames, short lowercase underscore verb phrase, for example working_laptop_drinking, cutting_ginger, reading_book, walking_street. Unknown if unclear.")

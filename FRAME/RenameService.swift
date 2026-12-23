@@ -4,12 +4,16 @@ enum RenameError: LocalizedError {
     case sourceMissing
     case destinationExists
     case invalidName
+    case permissionDenied(folder: String)
 
     var errorDescription: String? {
         switch self {
         case .sourceMissing: return "The original file could not be found."
         case .destinationExists: return "A file with that name already exists. Nothing was overwritten."
         case .invalidName: return "That filename is not valid."
+        case .permissionDenied(let folder):
+            return "Rename needs permission for the \"\(folder)\" folder. "
+                + "Nothing was renamed. Approve again and grant access to that folder."
         }
     }
 }

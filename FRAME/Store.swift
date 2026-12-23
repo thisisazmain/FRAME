@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 
-/// Persistent library store. v0.2.0 uses a Codable JSON file in Application
+/// Persistent library store. v0.2.1 uses a Codable JSON file in Application
 /// Support (portable, easy to inspect and export). The store is kept behind
 /// this type so a SQLite implementation can replace it later without
 /// changing the views.
@@ -76,7 +76,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private func resolveAllAccess() {
-        for folder in data.folders {
+        for folder in data.folders + data.grantedFolders {
             if let bookmark = folder.bookmarkData,
                let url = resolve(bookmark) {
                 beginAccess(url)
@@ -200,41 +200,108 @@ final class LibraryStore: ObservableObject {
     func removeFolder(_ folder: FolderSource) {
         data.folders.removeAll { $0.id == folder.id }
         save()
-        statusMessage = "Folder removed from FRAME. Your files were not touched."
+        statusMessage = "Folder removed from FRAME. Clips already in the library stay, and your files were not touched."
+    }
+
+    /// Removes a clip from the library only. The actual file on disk is
+    /// never touched. Its rename history goes too, so Undo cannot act on
+    /// a clip that is no longer in the library.
+    func removeClip(clipID: UUID) {
+        removeClips(clipIDs: [clipID])
+    }
+
+    func removeClips(clipIDs: [UUID]) {
+        let ids = Set(clipIDs)
+        guard !ids.isEmpty else { return }
+        for clip in data.clips where ids.contains(clip.id) {
+            if let thumb = thumbnailURL(for: clip) {
+                try? FileManager.default.removeItem(at: thumb)
+            }
+        }
+        let before = data.clips.count
+        data.clips.removeAll { ids.contains($0.id) }
+        data.renames.removeAll { ids.contains($0.clipID) }
+        let removed = before - data.clips.count
+        guard removed > 0 else { return }
+        save()
+        statusMessage = removed == 1
+            ? "Removed from library. The file itself was not touched."
+            : "Removed \(removed) clips from library. The files themselves were not touched."
+    }
+
+    /// Clips that have never had real AI naming (e.g. processed by
+    /// v0.1.0 basic naming). Shown in the banner with a Re-analyze button.
+    var clipsNeedingAI: [Clip] {
+        data.clips.filter { $0.needsAIAnalysis && $0.isAvailable && $0.status != .renamed }
     }
 
     // MARK: - Organize
 
     func organizeNow() async {
         guard !isWorking else { return }
-        isWorking = true
-        defer { isWorking = false }
-
-        cancelRequested = false
-        aiNote = AIAnalyzer.unavailableReason()
         // Re-scan known folders for new clips. This is manual only;
-        // Auto Organize is OFF and no monitoring runs in v0.2.0.
+        // Auto Organize is OFF and no monitoring runs in v0.2.1.
         for folder in data.folders where folder.isAvailable {
             scan(folder: folder)
         }
         refreshAvailability()
+        aiNote = AIAnalyzer.unavailableReason()
+
+        // Pending = never analyzed / changed / failed, PLUS clips that
+        // only ever got basic naming (v0.1.0) when AI is now ready.
+        // Already AI-analyzed unchanged clips stay skipped (incremental).
+        let aiReady = AIAnalyzer.isReady
+        let pendingIDs = data.clips
+            .filter { clip in
+                if [.discovered, .stale, .failed].contains(clip.status) {
+                    return true
+                }
+                return aiReady && clip.needsAIAnalysis
+                    && [.needsReview, .cancelled].contains(clip.status)
+            }
+            .map { $0.id }
+        let skipped = data.clips.count - pendingIDs.count
+        await runAnalysis(ids: pendingIDs, skipped: skipped)
+    }
+
+    /// Re-runs analysis on clips that never got real AI naming.
+    /// With includeAlreadyAI, re-runs on every available clip.
+    func reanalyzeAll(includeAlreadyAI: Bool = false) async {
+        guard !isWorking else { return }
+        refreshAvailability()
+        aiNote = AIAnalyzer.unavailableReason()
+        let ids = data.clips
+            .filter { clip in
+                guard clip.isAvailable else { return false }
+                if includeAlreadyAI { return true }
+                return clip.needsAIAnalysis && clip.status != .renamed
+            }
+            .map { $0.id }
+        guard !ids.isEmpty else {
+            statusMessage = includeAlreadyAI
+                ? "No available clips to re-analyze."
+                : "Every clip already has AI naming. Nothing to re-analyze."
+            return
+        }
+        await runAnalysis(ids: ids, skipped: data.clips.count - ids.count)
+    }
+
+    private func runAnalysis(ids: [UUID], skipped: Int) async {
+        guard !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        cancelRequested = false
 
         var processed = 0
-        var skipped = 0
-        let pendingIDs = data.clips
-            .filter { [.discovered, .stale, .failed].contains($0.status) }
-            .map { $0.id }
-        skipped = data.clips.count - pendingIDs.count
-
         var aiUsed = 0
         var aiFailed = 0
-        for (offset, id) in pendingIDs.enumerated() {
+        for (offset, id) in ids.enumerated() {
             if cancelRequested {
                 statusMessage = "Stopped. \(processed) clip(s) analyzed so far."
                 save()
                 return
             }
-            statusMessage = "Analyzing clip \(offset + 1) of \(pendingIDs.count)..."
+            statusMessage = "Analyzing clip \(offset + 1) of \(ids.count)..."
             let outcome = await process(clipID: id)
             if outcome.usedAI { aiUsed += 1 }
             if outcome.aiFailed { aiFailed += 1 }
@@ -377,6 +444,82 @@ final class LibraryStore: ObservableObject {
         return (analysis.usedAI, analysis.aiError != nil)
     }
 
+    // MARK: - Folder permission for renaming (sandbox)
+
+    /// True for sandbox/permission failures when renaming a file whose
+    /// parent folder FRAME has no access to (clip added as a single file).
+    private func isPermissionError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && [257, 513].contains(ns.code) {
+            return true
+        }
+        if ns.domain == NSPOSIXErrorDomain && [1, 13].contains(ns.code) {
+            return true
+        }
+        return ns.localizedDescription.lowercased().contains("permission")
+    }
+
+    /// Begins access to any known folder (imported or previously granted)
+    /// that contains the file, so rename/undo can write inside it.
+    private func ensureAccessForParent(of fileURL: URL) {
+        let parentPath = fileURL.deletingLastPathComponent().path
+        for folder in data.folders + data.grantedFolders
+        where parentPath == folder.path || parentPath.hasPrefix(folder.path + "/") {
+            if let bookmark = folder.bookmarkData, let url = resolve(bookmark) {
+                beginAccess(url)
+            }
+        }
+    }
+
+    /// Asks the user to grant access to the clip's containing folder.
+    /// Returns true when access was granted (bookmark stored for next
+    /// time, so this is asked once per folder).
+    private func requestFolderAccess(for fileURL: URL) -> Bool {
+        let parent = fileURL.deletingLastPathComponent()
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = parent
+        panel.prompt = "Grant Access"
+        panel.message = "FRAME needs permission to rename files inside the "
+            + "\"\(parent.lastPathComponent)\" folder. Select that folder "
+            + "and click Grant Access. Your files stay where they are."
+        guard panel.runModal() == .OK, let chosen = panel.url else {
+            return false
+        }
+        beginAccess(chosen)
+        if !data.grantedFolders.contains(where: { $0.path == chosen.path })
+            && !data.folders.contains(where: { $0.path == chosen.path }) {
+            data.grantedFolders.append(FolderSource(
+                name: chosen.lastPathComponent,
+                path: chosen.path,
+                bookmarkData: bookmark(for: chosen)))
+            save()
+        }
+        return true
+    }
+
+    /// Runs a rename; on a permission failure, asks for folder access
+    /// once and retries. Throws a plain message if the user cancels.
+    private func renameWithPermissionRetry(
+        fileURL: URL,
+        attempt: () throws -> URL
+    ) throws -> URL {
+        ensureAccessForParent(of: fileURL)
+        do {
+            return try attempt()
+        } catch {
+            guard isPermissionError(error) else { throw error }
+            guard requestFolderAccess(for: fileURL) else {
+                let folderName = fileURL.deletingLastPathComponent().lastPathComponent
+                throw RenameError.permissionDenied(folder: folderName)
+            }
+            ensureAccessForParent(of: fileURL)
+            return try attempt()
+        }
+    }
+
     // MARK: - Review actions
 
     func approve(clipID: UUID, editedName: String) {
@@ -397,8 +540,10 @@ final class LibraryStore: ObservableObject {
         }
         do {
             let oldURL = clip.url
-            let newURL = try RenameService.safeRename(source: oldURL,
-                                                      desiredFilename: finalDesired)
+            let newURL = try renameWithPermissionRetry(fileURL: oldURL) {
+                try RenameService.safeRename(source: oldURL,
+                                             desiredFilename: finalDesired)
+            }
             data.renames.append(RenameRecord(
                 clipID: clip.id,
                 oldPath: oldURL.path,
@@ -440,9 +585,12 @@ final class LibraryStore: ObservableObject {
         }
         let record = data.renames[recordIndex]
         do {
-            let restored = try RenameService.renameBack(
-                current: URL(fileURLWithPath: record.newPath),
-                originalFilename: record.oldName)
+            let currentURL = URL(fileURLWithPath: record.newPath)
+            let restored = try renameWithPermissionRetry(fileURL: currentURL) {
+                try RenameService.renameBack(
+                    current: currentURL,
+                    originalFilename: record.oldName)
+            }
             data.renames[recordIndex].undone = true
             if let clipIndex = data.clips.firstIndex(where: { $0.id == record.clipID }) {
                 data.clips[clipIndex].path = restored.path

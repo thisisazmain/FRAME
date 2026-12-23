@@ -59,6 +59,11 @@ struct Clip: Identifiable, Codable, Equatable {
         (originalFilename as NSString).deletingPathExtension
     }
     var isUnsure: Bool { confidence < 0.35 }
+
+    /// True when this clip has never had real AI naming (for example it
+    /// was processed by v0.1.0 basic naming, or AI was unavailable then).
+    /// Such clips must not be skipped forever by Organize Now.
+    var needsAIAnalysis: Bool { !aiAnalyzed }
 }
 
 struct RenameRecord: Identifiable, Codable, Equatable {
@@ -83,6 +88,28 @@ struct LibraryData: Codable, Equatable {
     var clips: [Clip] = []
     var renames: [RenameRecord] = []
     var settings: AppSettings = AppSettings()
+    /// Folders the user granted access to so FRAME may rename clips
+    /// inside them (sandbox). Added in v0.2.1; older stores decode with
+    /// an empty list via the custom decoder below.
+    var grantedFolders: [FolderSource] = []
+}
+
+// Backward-compatible decoding for LibraryData as well: synthesized
+// Decodable would fail an older library.json missing newer keys.
+extension LibraryData {
+    private enum CodingKeys: String, CodingKey {
+        case folders, clips, renames, settings, grantedFolders
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        folders = try c.decodeIfPresent([FolderSource].self, forKey: .folders) ?? []
+        clips = try c.decodeIfPresent([Clip].self, forKey: .clips) ?? []
+        renames = try c.decodeIfPresent([RenameRecord].self, forKey: .renames) ?? []
+        settings = try c.decodeIfPresent(AppSettings.self, forKey: .settings) ?? AppSettings()
+        grantedFolders = try c.decodeIfPresent([FolderSource].self,
+                                               forKey: .grantedFolders) ?? []
+    }
 }
 
 // Backward-compatible decoding: synthesized Decodable ignores default

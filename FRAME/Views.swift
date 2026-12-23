@@ -63,7 +63,7 @@ struct ContentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.2.0")
+                    Text("FRAME v0.2.1")
                         .font(.headline)
                     Text("Auto Organize: OFF")
                         .font(.caption)
@@ -112,6 +112,17 @@ struct ContentView: View {
                     }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(store.isWorking)
+                    Menu {
+                        Button("Re-analyze Clips Without AI Naming") {
+                            Task { await store.reanalyzeAll() }
+                        }
+                        Button("Re-analyze All Clips") {
+                            Task { await store.reanalyzeAll(includeAlreadyAI: true) }
+                        }
+                    } label: {
+                        Label("Re-analyze", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    .disabled(store.isWorking || store.data.clips.isEmpty)
                     Button {
                         store.undoLastRename()
                     } label: {
@@ -163,6 +174,7 @@ struct NextStepBanner: View {
     private var pendingCount: Int {
         store.data.clips.filter {
             [.discovered, .stale, .failed].contains($0.status)
+                || ($0.needsAIAnalysis && $0.status != .renamed)
         }.count
     }
 
@@ -189,6 +201,16 @@ struct NextStepBanner: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                if !store.clipsNeedingAI.isEmpty {
+                    Button {
+                        Task { await store.reanalyzeAll() }
+                    } label: {
+                        Label("Re-analyze \(store.clipsNeedingAI.count) clip\(store.clipsNeedingAI.count == 1 ? "" : "s") without AI naming",
+                              systemImage: "sparkles")
+                    }
+                    .controlSize(.small)
+                    .disabled(store.isWorking)
+                }
                 Spacer()
                 if let aiNote = store.aiNote {
                     Label(aiNote, systemImage: "info.circle")
@@ -265,6 +287,7 @@ struct LibraryView: View {
     @State private var categoryFilter = "All"
     @State private var selectedID: UUID?
     @State private var inspectorShown = true
+    @State private var pendingRemoval: Clip?
 
     private var categories: [String] {
         ["All"] + Array(Set(store.data.clips.map { $0.category })).sorted()
@@ -335,12 +358,40 @@ struct LibraryView: View {
                                         Task { await store.reanalyze(clipID: clip.id) }
                                     }
                                     .disabled(store.isWorking || !clip.isAvailable)
+                                    Divider()
+                                    Button("Remove from Library", role: .destructive) {
+                                        pendingRemoval = clip
+                                    }
                                 }
                         }
                     }
                     .padding(14)
                 }
             }
+        }
+        .focusable()
+        .onKeyPress(.delete) {
+            if let selected {
+                pendingRemoval = selected
+                return .handled
+            }
+            return .ignored
+        }
+        .confirmationDialog(
+            "Remove from library?",
+            isPresented: Binding(
+                get: { pendingRemoval != nil },
+                set: { if !$0 { pendingRemoval = nil } }),
+            presenting: pendingRemoval
+        ) { clip in
+            Button("Remove from Library", role: .destructive) {
+                if selectedID == clip.id { selectedID = nil }
+                store.removeClip(clipID: clip.id)
+                pendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRemoval = nil }
+        } message: { clip in
+            Text("\(clip.currentFilename) will be removed from FRAME only. The file itself stays exactly where it is and is not deleted.")
         }
         .searchable(text: $searchText,
                     placement: .toolbar,
@@ -362,7 +413,7 @@ struct LibraryView: View {
         }
         .inspector(isPresented: $inspectorShown) {
             if let clip = selected {
-                ClipDetailView(clip: clip)
+                ClipDetailView(clip: clip, onRemove: { selectedID = nil })
                     .inspectorColumnWidth(min: 280, ideal: 330, max: 420)
             } else {
                 ContentUnavailableView {
@@ -478,6 +529,8 @@ struct ClipPlayerView: NSViewRepresentable {
 struct ClipDetailView: View {
     @EnvironmentObject private var store: LibraryStore
     let clip: Clip
+    var onRemove: () -> Void = {}
+    @State private var showRemoveConfirm = false
 
     var body: some View {
         ScrollView {
@@ -550,6 +603,21 @@ struct ClipDetailView: View {
                     Task { await store.reanalyze(clipID: clip.id) }
                 }
                 .disabled(store.isWorking || !clip.isAvailable)
+                Button("Remove from Library", role: .destructive) {
+                    showRemoveConfirm = true
+                }
+                .confirmationDialog(
+                    "Remove from library?",
+                    isPresented: $showRemoveConfirm
+                ) {
+                    Button("Remove from Library", role: .destructive) {
+                        store.removeClip(clipID: clip.id)
+                        onRemove()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("\(clip.currentFilename) will be removed from FRAME only. The file itself stays exactly where it is and is not deleted.")
+                }
                 Text("Tip: drag a clip card into DaVinci Resolve.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -739,7 +807,7 @@ struct ImportView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Remove") {
+                            Button("Remove Folder") {
                                 store.removeFolder(folder)
                             }
                         }
@@ -763,7 +831,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.2.0")
+                LabeledContent("Version", value: "FRAME v0.2.1")
                 LabeledContent("Clips", value: "\(store.data.clips.count)")
             }
             Section("AI Naming") {

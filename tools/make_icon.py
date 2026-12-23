@@ -21,9 +21,9 @@ inner = 215
 iw = S - 2 * inner
 grad = Image.new("RGB", (iw, iw))
 px = grad.load()
-top = (38, 128, 178)      # brighter blue-teal
-mid = (14, 72, 128)        # deep blue
-bot = (4, 26, 64)          # dark navy
+top = (72, 156, 196)      # brighter blue-teal, softer
+mid = (34, 96, 152)        # deep blue, softened to match theme
+bot = (16, 48, 96)         # navy, not near-black
 for y in range(iw):
     t = y / iw
     if t < 0.5:

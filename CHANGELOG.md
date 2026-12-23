@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.2.1 — 2026-12-23
+
+Fixes from the v0.2.0 real-Mac test (AI naming itself worked).
+
+- **Remove from Library:** right-click a clip, use its detail panel, or
+  select it and press Delete. Confirmation explains the file itself
+  stays untouched — only FRAME's library entry is removed.
+- **Re-analyze All:** clips processed by v0.1.0 basic naming are no
+  longer skipped forever. Organize Now re-analyzes clips without AI
+  naming when AI is ready; the banner and toolbar Re-analyze menu offer
+  "Re-analyze clips without AI naming" and "Re-analyze All Clips".
+  Already AI-analyzed unchanged clips are still skipped.
+- **Approve rename permission fix:** when a clip was added as a single
+  file, renaming needs access to its folder (macOS sandbox). FRAME now
+  asks once to grant access to that folder, remembers it, and retries
+  the rename. Same for Undo Rename. Cancelling renames nothing and says
+  so plainly.
+- **Shot angle tuning:** prompt now defines side_profile (face in
+  profile, looking to frame edge) vs front (facing camera) and the
+  other angles, after a side-profile clip was named "front".
+- Visible version label: FRAME v0.2.1. Auto Organize still OFF.
+
 ## v0.2.0 — 2026-12-23
 
 Real AI naming plus fixes from the v0.1.0 real-Mac test.

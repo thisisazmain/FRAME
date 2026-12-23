@@ -134,4 +134,37 @@ final class FRAMETests: XCTestCase {
         XCTAssertEqual(Set(CategoryMapper.allCategories).count,
                        CategoryMapper.allCategories.count)
     }
+
+    func testNeedsAIAnalysisPredicate() {
+        var clip = Clip(path: "/tmp/C0778.MP4",
+                        originalFilename: "C0778.MP4",
+                        currentFilename: "C0778.MP4",
+                        fileExtension: "MP4")
+        // Processed by v0.1.0 basic naming: must be re-analyzed, not skipped.
+        clip.status = .needsReview
+        clip.aiAnalyzed = false
+        XCTAssertTrue(clip.needsAIAnalysis)
+        clip.aiAnalyzed = true
+        XCTAssertFalse(clip.needsAIAnalysis)
+    }
+
+    /// A v0.2.0 library.json has no grantedFolders key; it must still load.
+    func testLibraryDataDecodesWithoutGrantedFolders() throws {
+        let json = """
+        {"folders":[],"clips":[],"renames":[],
+         "settings":{"autoOrganizeEnabled":false,
+                     "includeOriginalSuffix":true,
+                     "reviewLowConfidence":true}}
+        """
+        let data = try JSONDecoder().decode(LibraryData.self, from: Data(json.utf8))
+        XCTAssertEqual(data.grantedFolders, [])
+        XCTAssertFalse(data.settings.autoOrganizeEnabled)
+    }
+
+    func testPermissionDeniedMessageIsPlain() {
+        let message = RenameError.permissionDenied(folder: "Check")
+            .errorDescription ?? ""
+        XCTAssertTrue(message.contains("Check"))
+        XCTAssertTrue(message.contains("Nothing was renamed"))
+    }
 }
