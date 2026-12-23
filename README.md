@@ -5,7 +5,7 @@ descriptive name and category for each one, and lets you search your clips
 (for example "overhead") and drag the right shot into DaVinci Resolve —
 instead of opening clips one by one while editing.
 
-Private prototype. Video clips only. macOS 14+, Apple Silicon.
+Free and open source. Video clips only. macOS 14+, Apple Silicon.
 AI naming needs macOS 27 with Apple Intelligence (see below).
 
 ## How it works
