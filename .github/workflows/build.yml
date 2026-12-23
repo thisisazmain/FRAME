@@ -24,8 +24,9 @@ jobs:
 
       - name: Generate app icon (PNGs are generated, not committed)
         run: |
-          pip3 install --quiet pillow
-          python3 tools/make_icon.py
+          python3 -m venv /tmp/iconvenv
+          /tmp/iconvenv/bin/pip install --quiet pillow
+          /tmp/iconvenv/bin/python tools/make_icon.py
 
       - name: Generate Xcode project
         run: xcodegen generate
