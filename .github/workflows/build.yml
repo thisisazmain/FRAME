@@ -1,0 +1,54 @@
+name: Build FRAME
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Run unit tests
+        run: |
+          xcodebuild test \
+            -project FRAME.xcodeproj \
+            -scheme FRAME \
+            -destination 'platform=macOS' \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=YES
+
+      - name: Build Release app (ad-hoc signed)
+        run: |
+          xcodebuild build \
+            -project FRAME.xcodeproj \
+            -scheme FRAME \
+            -configuration Release \
+            -destination 'platform=macOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=YES
+
+      - name: Package app
+        run: |
+          APP_PATH="build/Build/Products/Release/FRAME.app"
+          test -d "$APP_PATH"
+          ditto -c -k --keepParent "$APP_PATH" FRAME-v0.1.0.zip
+          ls -lh FRAME-v0.1.0.zip
+
+      - name: Upload app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRAME-v0.1.0
+          path: FRAME-v0.1.0.zip
