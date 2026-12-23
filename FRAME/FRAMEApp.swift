@@ -18,6 +18,13 @@ struct FRAMEApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
             }
+            CommandGroup(after: .pasteboard) {
+                Button("Select All Clips") {
+                    NotificationCenter.default
+                        .post(name: .frameSelectAllClips, object: nil)
+                }
+                .keyboardShortcut("a", modifiers: .command)
+            }
             CommandMenu("Organize") {
                 Button("Organize Now") {
                     Task { await store.organizeNow() }

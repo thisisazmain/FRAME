@@ -167,4 +167,56 @@ final class FRAMETests: XCTestCase {
         XCTAssertTrue(message.contains("Check"))
         XCTAssertTrue(message.contains("Nothing was renamed"))
     }
+
+    /// The exact v0.2.1 failure: "front, front, front, front, object,
+    /// glasses, high" must become clean, specific, de-duplicated tags.
+    func testSearchTagsDedupeAndDropGenericAndConfidence() {
+        let tags = Naming.searchTags(
+            modelTags: ["front", "front", "front", "front", "object",
+                        "glasses", "high"],
+            action: "holding_knife",
+            objects: ["knife", "potato"],
+            shotAngle: "front",
+            place: nil)
+        XCTAssertEqual(Set(tags).count, tags.count, "tags must be unique")
+        XCTAssertFalse(tags.contains("object"))
+        XCTAssertFalse(tags.contains("high"))
+        XCTAssertEqual(tags.filter { $0 == "front" }.count, 1)
+        XCTAssertTrue(tags.contains("knife"))
+        XCTAssertTrue(tags.contains("potato"))
+        XCTAssertTrue(tags.contains("holding knife"))
+        XCTAssertTrue(tags.contains("glasses"))
+    }
+
+    func testSearchTagsIncludeActionObjectPhrases() {
+        let tags = Naming.searchTags(
+            modelTags: [], action: "cutting_potato",
+            objects: ["potato", "knife"], shotAngle: "close_up",
+            place: "kitchen")
+        XCTAssertTrue(tags.contains("cutting potato"))
+        XCTAssertTrue(tags.contains("knife"))
+        XCTAssertTrue(tags.contains("close up"))
+        XCTAssertTrue(tags.contains("kitchen"))
+    }
+
+    func testCleanObjectsAndActionDropGenericWords() {
+        XCTAssertEqual(Naming.cleanObjects(["object", "knife", "knife",
+                                            "potato knife", "person"]),
+                       ["knife", "potato_knife"])
+        XCTAssertEqual(Naming.cleanAction("holding_object",
+                                          objects: ["knife"]),
+                       "holding_knife")
+        XCTAssertEqual(Naming.cleanAction("holding_object", objects: []),
+                       "holding")
+        XCTAssertNil(Naming.cleanAction("person", objects: []))
+    }
+
+    func testAIProposedNameNeverContainsGenericWords() {
+        let name = Naming.aiProposedName(
+            shotAngle: "front", action: "holding_object",
+            objects: ["object", "knife"],
+            sequence: 1, originalStem: "C0779",
+            fileExtension: "MP4", includeOriginalSuffix: true)
+        XCTAssertEqual(name, "front_holding_knife_001__C0779.MP4")
+    }
 }

@@ -97,7 +97,9 @@ enum Analyzer {
         let topLabels = Array(ranked.prefix(10).map { $0.key })
 
         var result = AnalysisResult()
-        result.tags = topLabels.map { $0.replacingOccurrences(of: "_", with: " ") }
+        result.tags = Naming.searchTags(modelTags: topLabels, action: nil,
+                                        objects: [], shotAngle: nil,
+                                        place: nil)
         result.category = CategoryMapper.category(for: topLabels)
         result.place = CategoryMapper.place(for: topLabels)
         result.shotType = CategoryMapper.shotType(for: topLabels)

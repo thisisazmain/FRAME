@@ -4,6 +4,12 @@ import AVFoundation
 import AppKit
 import UniformTypeIdentifiers
 
+extension Notification.Name {
+    /// Edit > Select All Clips (Cmd+A) from the menu bar.
+    static let frameSelectAllClips =
+        Notification.Name("frameSelectAllClips")
+}
+
 enum AppSection: String, CaseIterable, Identifiable {
     case library = "Library"
     case review = "Review"
@@ -63,8 +69,9 @@ struct ContentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.2.1")
-                        .font(.headline)
+                    Text("FRAME v0.2.2")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                     Text("Auto Organize: OFF")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -79,30 +86,51 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 NextStepBanner(section: $section)
                 Divider()
-                switch section ?? .library {
-                case .library:
-                    LibraryView()
-                case .review:
-                    ReviewView()
-                case .importClips:
-                    ImportView()
-                case .settings:
-                    SettingsView()
+                Group {
+                    switch section ?? .library {
+                    case .library:
+                        LibraryView()
+                    case .review:
+                        ReviewView()
+                    case .importClips:
+                        ImportView()
+                    case .settings:
+                        SettingsView()
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .top)
             .navigationTitle((section ?? .library).rawValue)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if store.isWorking {
-                        ProgressView()
-                            .controlSize(.small)
-                        Button("Stop") { store.cancelOrganize() }
+                    // Fixed-size progress slot: always reserved, so the
+                    // toolbar never jumps when analyzing starts/stops.
+                    ZStack {
+                        if store.isWorking {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
+                    .frame(width: 20, height: 20)
+                    Button {
+                        store.cancelOrganize()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 32, height: 28)
+                    .help("Stop analyzing")
+                    .disabled(!store.isWorking)
                     Button {
                         presentAddPanel(store: store)
                     } label: {
                         Label("Add Clips", systemImage: "plus")
                     }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 32, height: 28)
+                    .help("Add clips (Cmd+O)")
                     .keyboardShortcut("o", modifiers: .command)
                     .disabled(store.isWorking)
                     Button {
@@ -110,6 +138,9 @@ struct ContentView: View {
                     } label: {
                         Label("Organize Now", systemImage: "wand.and.stars")
                     }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 32, height: 28)
+                    .help("Organize Now (Cmd+R)")
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(store.isWorking)
                     Menu {
@@ -122,12 +153,18 @@ struct ContentView: View {
                     } label: {
                         Label("Re-analyze", systemImage: "arrow.triangle.2.circlepath")
                     }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 36, height: 28)
+                    .help("Re-analyze")
                     .disabled(store.isWorking || store.data.clips.isEmpty)
                     Button {
                         store.undoLastRename()
                     } label: {
                         Label("Undo Rename", systemImage: "arrow.uturn.backward")
                     }
+                    .labelStyle(.iconOnly)
+                    .frame(width: 32, height: 28)
+                    .help("Undo last rename")
                     .disabled(!store.canUndo || store.isWorking)
                 }
             }
@@ -201,7 +238,7 @@ struct NextStepBanner: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                if !store.clipsNeedingAI.isEmpty {
+                if !store.isWorking, !store.clipsNeedingAI.isEmpty {
                     Button {
                         Task { await store.reanalyzeAll() }
                     } label: {
@@ -220,6 +257,7 @@ struct NextStepBanner: View {
                         .multilineTextAlignment(.trailing)
                 }
             }
+            .frame(minHeight: 22)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -285,9 +323,13 @@ struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var searchText = ""
     @State private var categoryFilter = "All"
-    @State private var selectedID: UUID?
+    /// Multi-selection: Cmd+click toggles, Shift+click selects a range,
+    /// Cmd+A selects everything visible. Inspector shows the single
+    /// clip when exactly one is selected, a summary otherwise.
+    @State private var selectedIDs: Set<UUID> = []
+    @State private var anchorID: UUID?
     @State private var inspectorShown = true
-    @State private var pendingRemoval: Clip?
+    @State private var pendingRemovalIDs: [UUID] = []
 
     private var categories: [String] {
         ["All"] + Array(Set(store.data.clips.map { $0.category })).sorted()
@@ -299,8 +341,14 @@ struct LibraryView: View {
             let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
             guard categoryOK else { return false }
             if query.isEmpty { return true }
-            let haystack = ([clip.currentFilename, clip.originalFilename, clip.category,
-                             clip.subject ?? "", clip.place ?? "", clip.shotType ?? "",
+            // Search covers filename, original name, suggested name,
+            // category, shot, action, subject, place, description,
+            // specific objects and keyword tags (incl. phrases like
+            // "holding knife"). Every typed word must match somewhere.
+            let haystack = ([clip.currentFilename, clip.originalFilename,
+                             clip.proposedName ?? "", clip.category,
+                             clip.subject ?? "", clip.place ?? "",
+                             clip.shotType ?? "", clip.movement ?? "",
                              clip.action ?? "", clip.clipDescription ?? ""]
                             + clip.tags + clip.objects)
                 .joined(separator: " ")
@@ -310,8 +358,13 @@ struct LibraryView: View {
         }
     }
 
-    private var selected: Clip? {
-        store.data.clips.first { $0.id == selectedID }
+    private var selectedClips: [Clip] {
+        filtered.filter { selectedIDs.contains($0.id) }
+    }
+
+    private var singleSelected: Clip? {
+        guard selectedIDs.count == 1, let id = selectedIDs.first else { return nil }
+        return store.data.clips.first { $0.id == id }
     }
 
     var body: some View {
@@ -325,78 +378,84 @@ struct LibraryView: View {
                     Button("Add Clips") { presentAddPanel(store: store) }
                         .buttonStyle(.borderedProminent)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filtered.isEmpty {
                 ContentUnavailableView.search(text: searchText)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
                               spacing: 14) {
                         ForEach(filtered) { clip in
-                            ClipCard(clip: clip, isSelected: clip.id == selectedID)
-                                .onTapGesture {
-                                    selectedID = clip.id
-                                    inspectorShown = true
-                                }
+                            ClipCard(clip: clip,
+                                     isSelected: selectedIDs.contains(clip.id))
+                                .onTapGesture { handleTap(on: clip) }
                                 .onDrag {
                                     NSItemProvider(object: clip.url as NSURL)
                                 }
-                                .contextMenu {
-                                    Button("Show in Finder") {
-                                        NSWorkspace.shared
-                                            .activateFileViewerSelecting([clip.url])
-                                    }
-                                    Button("Open in QuickTime") {
-                                        NSWorkspace.shared.open(clip.url)
-                                    }
-                                    Button("Copy Path") {
-                                        NSPasteboard.general.clearContents()
-                                        NSPasteboard.general.setString(clip.path,
-                                                                       forType: .string)
-                                    }
-                                    Divider()
-                                    Button("Re-analyze") {
-                                        Task { await store.reanalyze(clipID: clip.id) }
-                                    }
-                                    .disabled(store.isWorking || !clip.isAvailable)
-                                    Divider()
-                                    Button("Remove from Library", role: .destructive) {
-                                        pendingRemoval = clip
-                                    }
-                                }
+                                .contextMenu { contextMenu(for: clip) }
                         }
                     }
                     .padding(14)
                 }
             }
         }
+        // Focusable for Delete / Cmd+A, but NO focus ring around the
+        // whole panel (v0.2.1 drew a blue border around the grid).
+        // Selection highlight lives on the individual clip cards only.
         .focusable()
+        .focusEffectDisabled()
         .onKeyPress(.delete) {
-            if let selected {
-                pendingRemoval = selected
-                return .handled
+            guard !selectedIDs.isEmpty else { return .ignored }
+            pendingRemovalIDs = selectedClips.map { $0.id }
+            return .handled
+        }
+        .onKeyPress(keys: [.init("a")], phases: .down) { press in
+            guard press.modifiers.contains(.command) else { return .ignored }
+            selectedIDs = Set(filtered.map { $0.id })
+            anchorID = filtered.first?.id
+            return .handled
+        }
+        .onReceive(NotificationCenter.default
+            .publisher(for: .frameSelectAllClips)) { _ in
+            selectedIDs = Set(filtered.map { $0.id })
+            anchorID = filtered.first?.id
+        }
+        .onChange(of: store.data.clips.map { $0.id }) { _, ids in
+            selectedIDs.formIntersection(Set(ids))
+            if let anchorID, !ids.contains(anchorID) {
+                self.anchorID = nil
             }
-            return .ignored
         }
         .confirmationDialog(
-            "Remove from library?",
+            pendingRemovalIDs.count == 1
+                ? "Remove from library?"
+                : "Remove \(pendingRemovalIDs.count) clips from library?",
             isPresented: Binding(
-                get: { pendingRemoval != nil },
-                set: { if !$0 { pendingRemoval = nil } }),
-            presenting: pendingRemoval
-        ) { clip in
+                get: { !pendingRemovalIDs.isEmpty },
+                set: { if !$0 { pendingRemovalIDs = [] } })
+        ) {
             Button("Remove from Library", role: .destructive) {
-                if selectedID == clip.id { selectedID = nil }
-                store.removeClip(clipID: clip.id)
-                pendingRemoval = nil
+                store.removeClips(clipIDs: pendingRemovalIDs)
+                selectedIDs.subtract(pendingRemovalIDs)
+                pendingRemovalIDs = []
             }
-            Button("Cancel", role: .cancel) { pendingRemoval = nil }
-        } message: { clip in
-            Text("\(clip.currentFilename) will be removed from FRAME only. The file itself stays exactly where it is and is not deleted.")
+            Button("Cancel", role: .cancel) { pendingRemovalIDs = [] }
+        } message: {
+            Text(pendingRemovalIDs.count == 1
+                 ? "The clip will be removed from FRAME only. The file itself stays exactly where it is and is not deleted."
+                 : "\(pendingRemovalIDs.count) clips will be removed from FRAME only. The files themselves stay exactly where they are and are not deleted.")
         }
         .searchable(text: $searchText,
                     placement: .toolbar,
-                    prompt: "Search clips — try mug, overhead, walking")
+                    prompt: "Search clips — try knife, cutting potato, overhead")
         .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Text(selectedIDs.isEmpty ? "" : "\(selectedIDs.count) selected")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 84, alignment: .trailing)
+            }
             ToolbarItem(placement: .automatic) {
                 Picker("Category", selection: $categoryFilter) {
                     ForEach(categories, id: \.self) { Text($0).tag($0) }
@@ -409,19 +468,115 @@ struct LibraryView: View {
                 } label: {
                     Label("Inspector", systemImage: "sidebar.right")
                 }
+                .labelStyle(.iconOnly)
+                .frame(width: 32, height: 28)
+                .help("Show or hide clip details")
             }
         }
         .inspector(isPresented: $inspectorShown) {
-            if let clip = selected {
-                ClipDetailView(clip: clip, onRemove: { selectedID = nil })
-                    .inspectorColumnWidth(min: 280, ideal: 330, max: 420)
-            } else {
-                ContentUnavailableView {
-                    Label("No clip selected", systemImage: "film")
-                } description: {
-                    Text("Click a clip to preview it and see its details.")
+            Group {
+                if let clip = singleSelected {
+                    ClipDetailView(clip: clip,
+                                   onRemove: { selectedIDs.remove(clip.id) })
+                } else if selectedIDs.count > 1 {
+                    multiSelectionSummary
+                } else {
+                    ContentUnavailableView {
+                        Label("No clip selected", systemImage: "film")
+                    } description: {
+                        Text("Click a clip to preview it. Cmd+click or Shift+click selects several; Cmd+A selects all.")
+                    }
                 }
-                .inspectorColumnWidth(min: 280, ideal: 330, max: 420)
+            }
+            .inspectorColumnWidth(min: 280, ideal: 330, max: 420)
+        }
+    }
+
+    private var multiSelectionSummary: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("\(selectedIDs.count) clips selected",
+                  systemImage: "checkmark.circle")
+                .font(.headline)
+            Text("Bulk actions apply to every selected clip. Removing from the library never touches the files.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Re-analyze Selected") {
+                let ids = selectedClips.map { $0.id }
+                Task { await store.reanalyze(clipIDs: ids) }
+            }
+            .disabled(store.isWorking)
+            Button("Remove from Library", role: .destructive) {
+                pendingRemovalIDs = selectedClips.map { $0.id }
+            }
+            Button("Clear Selection") {
+                selectedIDs = []
+                anchorID = nil
+            }
+            Spacer()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+    }
+
+    private func handleTap(on clip: Clip) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            if selectedIDs.contains(clip.id) {
+                selectedIDs.remove(clip.id)
+            } else {
+                selectedIDs.insert(clip.id)
+            }
+            anchorID = clip.id
+        } else if flags.contains(.shift),
+                  let anchorID,
+                  let anchorIndex = filtered.firstIndex(where: { $0.id == anchorID }),
+                  let clipIndex = filtered.firstIndex(where: { $0.id == clip.id }) {
+            let range = min(anchorIndex, clipIndex)...max(anchorIndex, clipIndex)
+            selectedIDs = Set(filtered[range].map { $0.id })
+        } else {
+            selectedIDs = [clip.id]
+            anchorID = clip.id
+        }
+        inspectorShown = true
+    }
+
+    @ViewBuilder
+    private func contextMenu(for clip: Clip) -> some View {
+        // Right-clicking inside a multi-selection acts on all of it;
+        // right-clicking outside acts on that clip alone.
+        let targets = selectedIDs.contains(clip.id) && selectedIDs.count > 1
+            ? selectedClips : [clip]
+        if targets.count > 1 {
+            Text("\(targets.count) clips selected")
+            Button("Re-analyze Selected") {
+                let ids = targets.map { $0.id }
+                Task { await store.reanalyze(clipIDs: ids) }
+            }
+            .disabled(store.isWorking)
+            Divider()
+            Button("Remove \(targets.count) from Library", role: .destructive) {
+                pendingRemovalIDs = targets.map { $0.id }
+            }
+        } else {
+            Button("Show in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([clip.url])
+            }
+            Button("Open in QuickTime") {
+                NSWorkspace.shared.open(clip.url)
+            }
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(clip.path, forType: .string)
+            }
+            Divider()
+            Button("Re-analyze") {
+                Task { await store.reanalyze(clipID: clip.id) }
+            }
+            .disabled(store.isWorking || !clip.isAvailable)
+            Divider()
+            Button("Remove from Library", role: .destructive) {
+                pendingRemovalIDs = [clip.id]
             }
         }
     }
@@ -452,11 +607,11 @@ struct ClipCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 8))
 
             Text(clip.currentFilename)
-                .font(.caption)
+                .font(.caption.weight(.medium))
                 .lineLimit(2)
             HStack(spacing: 6) {
                 Text(clip.category)
-                    .font(.caption2)
+                    .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.accentColor.opacity(0.18))
@@ -659,6 +814,7 @@ struct ReviewView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(store.isWorking || store.data.clips.isEmpty)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 VStack(spacing: 12) {
@@ -672,6 +828,7 @@ struct ReviewView: View {
                 }
                 .padding(14)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -737,7 +894,7 @@ struct ReviewRow: View {
                     .textFieldStyle(.roundedBorder)
                 if !clip.tags.isEmpty {
                     Text(clip.tags.joined(separator: ", "))
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
@@ -770,7 +927,7 @@ struct ImportView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Step 1: Add B-roll clips")
-                    .font(.title2.bold())
+                    .font(.title3.weight(.semibold))
                 Text("Drag video files or folders anywhere into FRAME, or choose them here. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them. Then press Organize Now (step 2).")
                     .foregroundStyle(.secondary)
                 HStack {
@@ -817,7 +974,7 @@ struct ImportView: View {
                     }
                 }
             }
-            .padding(18)
+            .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -831,7 +988,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.2.1")
+                LabeledContent("Version", value: "FRAME v0.2.2")
                 LabeledContent("Clips", value: "\(store.data.clips.count)")
             }
             Section("AI Naming") {

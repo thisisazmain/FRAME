@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.2.2 — 2026-12-23
+
+Fixes from the v0.2.1 real-Mac test.
+
+- **No more blue panel border:** the Library grid no longer draws a
+  focus ring around the whole panel; selection highlight is on the
+  individual clip cards only. Delete and Cmd+A still work.
+- **Multi-select:** Cmd+click toggles, Shift+click selects a range,
+  Cmd+A selects all visible clips. Selected count in the toolbar,
+  bulk Remove from Library (files untouched) and Re-analyze Selected
+  in the context menu and inspector.
+- **Toolbar stability:** fixed-size icon buttons; the progress
+  spinner and Stop button keep their slots while idle, so the
+  toolbar no longer shifts or looks asymmetrical while analyzing.
+- **Re-analyze button timing:** the banner "Re-analyze clips without
+  AI naming" button only appears when idle, never during analysis.
+- **Specific naming + search keywords:** the AI is instructed to name
+  specific objects (knife, potato, mug) and never generic words
+  (object, item, thing, person); generic words and confidence words
+  are also filtered out in code, tags are de-duplicated (no more
+  "front, front, front, front, object, glasses, high"), and tags now
+  include searchable phrases like "holding knife" and
+  "cutting potato". Search covers filename, suggested name, category,
+  shot, action, objects, tags and description.
+- **Review layout:** empty Review no longer leaves a blank area above
+  the step banner; the banner stays at the top and the empty state
+  centers in the remaining space.
+- **Polish:** sidebar version is smaller and secondary; typography,
+  spacing and chip styles made consistent across Library, Review,
+  Import and Settings.
+- Visible version label: FRAME v0.2.2. Auto Organize still OFF.
+
 ## v0.2.1 — 2026-12-23
 
 Fixes from the v0.2.0 real-Mac test (AI naming itself worked).

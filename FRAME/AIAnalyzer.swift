@@ -83,7 +83,19 @@ enum AIAnalyzer {
             subject looking up; high_angle = camera above looking down at \
             an angle; over_shoulder = shot from behind the subject's \
             shoulder. A person sitting sideways at a desk is side_profile, \
-            never front. If the angle truly cannot be told, use "unknown".
+            never front. If the angle truly cannot be told, use "unknown". \
+            Name SPECIFIC visible objects: knife, potato, mug, book, \
+            laptop, ginger. NEVER use generic words like object, item, \
+            thing, person, someone, or stuff in the action, objects, \
+            subject, or tags — a filename saying holding_object is \
+            useless while editing, holding_knife is findable. If the \
+            exact object is unclear, use the closest specific visible \
+            category you can defend, for example blade, vegetable, \
+            cup, or tool only when nothing more specific is visible. \
+            Tags are search keywords an editor would type: include each \
+            specific object on its own and action+object phrases such \
+            as holding_knife and cutting_potato. Do not repeat a tag, \
+            and never put confidence words (high, medium, low) in tags.
             """)
         let response = try await session.respond(
             generating: GenerableClipAnalysis.self,
@@ -91,8 +103,9 @@ enum AIAnalyzer {
         ) {
             """
             These 4 frames are in order from one video clip. What is the \
-            subject doing across the frames, which objects are involved, \
-            what is the shot angle, and where is it? For the shot angle, \
+            subject doing across the frames, which SPECIFIC objects are \
+            involved (knife, potato, mug — never just "object"), what \
+            is the shot angle, and where is it? For the shot angle, \
             look at which way the subject's face and body point: toward \
             the camera means front, toward the side of the frame means \
             side_profile. Fill every field. Use "unknown" rather than guessing.
@@ -102,12 +115,23 @@ enum AIAnalyzer {
         let content = response.content
         var fields = AIFields()
         fields.shotAngle = clean(content.shotAngle)
-        fields.action = clean(content.action)
-        fields.subject = clean(content.subject)
-        fields.objects = content.objects.compactMap { clean($0) }
+        // Deterministic cleanup on top of the prompt: generic words
+        // ("object", "person", confidence words) and duplicate tags
+        // never reach the filename or the search index, even when the
+        // model ignores the instruction.
+        fields.objects = Naming.cleanObjects(content.objects)
+        fields.action = Naming.cleanAction(clean(content.action),
+                                           objects: fields.objects)
+        fields.subject = Naming.cleanAction(clean(content.subject),
+                                            objects: [])
         fields.place = clean(content.place)
         fields.category = content.category.rawValue
-        fields.tags = content.tags.compactMap { clean($0) }
+        fields.tags = Naming.searchTags(
+            modelTags: content.tags,
+            action: fields.action,
+            objects: fields.objects,
+            shotAngle: fields.shotAngle,
+            place: fields.place)
         fields.confidence = content.confidence.value
         let description = content.description
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -170,13 +194,13 @@ struct GenerableClipAnalysis {
     @Guide(description: "Shot angle judged by head/body orientation, one of: side_profile (seen from the side, face in profile looking to frame edge), front (facing camera, both eyes toward lens), three_quarter (partly toward camera), overhead, top_down, close_up, wide, medium, low_angle, high_angle, over_shoulder, unknown")
     var shotAngle: String
 
-    @Guide(description: "What the subject does across the frames, short lowercase underscore verb phrase, for example working_laptop_drinking, cutting_ginger, reading_book, walking_street. Unknown if unclear.")
+    @Guide(description: "What the subject does across the frames, short lowercase underscore verb phrase naming SPECIFIC objects, for example working_laptop_drinking, cutting_potato, holding_knife, reading_book. Never holding_object or using_object. Unknown if unclear.")
     var action: String
 
-    @Guide(description: "Main subject in lowercase underscore words, for example man, woman, hands, coffee_cup, city_street. Unknown if unclear.")
+    @Guide(description: "Main subject in lowercase underscore words, specific, for example man, woman, hands, coffee_cup, city_street. Never just person or object. Unknown if unclear.")
     var subject: String
 
-    @Guide(description: "Visible objects involved in the action, each one or two lowercase underscore words, at most 4, for example laptop, mug, book, knife.")
+    @Guide(description: "SPECIFIC visible objects involved in the action, each one or two lowercase underscore words, at most 4, for example laptop, mug, book, knife, potato. Never generic words: object, item, thing, person, stuff.")
     var objects: [String]
 
     @Guide(description: "Place in lowercase underscore words, for example desk, kitchen, street, beach, bedroom. Unknown if unclear.")
@@ -185,7 +209,7 @@ struct GenerableClipAnalysis {
     @Guide(description: "Best fitting category for this clip")
     var category: GenerableCategory
 
-    @Guide(description: "Search tags a filmmaker might type, lowercase underscore words, at most 8, including action, objects, place, mood or time of day when clearly visible.")
+    @Guide(description: "Search keywords an editor would type, lowercase underscore words, at most 8, no repeats: each specific object alone (knife, potato) plus action+object phrases (holding_knife, cutting_potato), place, mood or time of day when clearly visible. Never object, item, thing, person, high, medium, low.")
     var tags: [String]
 
     @Guide(description: "How confident you are overall: low if frames are dark or unclear, high only when everything is clearly visible")

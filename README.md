@@ -1,4 +1,4 @@
-# FRAME v0.2.1
+# FRAME v0.2.2
 
 A clip organizer for editing. FRAME looks at your B-roll clips, suggests a
 descriptive name and category for each one, and lets you search your clips
@@ -28,14 +28,18 @@ AI naming needs macOS 27 with Apple Intelligence (see below).
    DaVinci Resolve, or Show in Finder. Undo Rename restores the last name.
    Right-click a clip (or use its detail panel, or select it and press
    Delete) to **Remove from Library** — the file itself is never touched.
+   Cmd+click / Shift+click / Cmd+A select several clips at once for bulk
+   Remove or Re-analyze.
    If a clip was added as a single file and renaming needs folder
    permission, FRAME asks you to grant access to its folder once, then
    renames. Nothing is renamed without that grant.
 
 Names look like `side_profile_working_laptop_drinking_mug_001__C0781.mp4`
 (shot, action, objects) — unknown parts are left out, never guessed, and
-the original filename stays as a suffix. Search understands actions and
-objects too: try "mug", "drinking", "overhead".
+the original filename stays as a suffix. Objects are named specifically
+(knife, potato, mug — never just "object"), and search understands
+actions, objects and keyword phrases: try "knife", "holding knife",
+"cutting potato", "overhead".
 
 ## AI naming
 
@@ -50,14 +54,14 @@ objects too: try "mug", "drinking", "overhead".
 
 ## Safety
 
-- **Auto Organize is OFF.** Folder monitoring is not in v0.2.1; the switch is
+- **Auto Organize is OFF.** Folder monitoring is not in v0.2.2; the switch is
   shown disabled with a plain explanation. Organize Now always works.
 - No cloud, no uploads. Analysis is on-device.
 - Originals are never deleted, moved, or overwritten. Rename is in place,
   collision-safe, recorded, and undoable.
 - Unplug the drive and clips show as unavailable — library data is kept.
 
-## Honest limits of v0.2.1
+## Honest limits of v0.2.2
 
 - AI naming quality depends on Apple's on-device model. It was proven on
   one real clip before building (correctly read "working on a laptop
@@ -81,7 +85,7 @@ No hand-edited Xcode project. `project.yml` (XcodeGen) generates it.
 - GitHub Actions (`.github/workflows/build.yml`): xcode-27 runner
   (macOS 27 SDK, needed for Foundation Models image prompts) installs
   XcodeGen, generates the project, runs unit tests, builds Release ad-hoc
-  signed, uploads `FRAME-v0.2.1.zip` as an artifact. Building needs
+  signed, uploads `FRAME-v0.2.2.zip` as an artifact. Building needs
   Xcode 27; the app itself still runs on macOS 14+ with basic naming.
 - Locally on a Mac with Xcode: `brew install xcodegen && xcodegen generate`,
   then open `FRAME.xcodeproj`.

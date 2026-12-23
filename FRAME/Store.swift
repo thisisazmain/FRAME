@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 
-/// Persistent library store. v0.2.1 uses a Codable JSON file in Application
+/// Persistent library store. v0.2.2 uses a Codable JSON file in Application
 /// Support (portable, easy to inspect and export). The store is kept behind
 /// this type so a SQLite implementation can replace it later without
 /// changing the views.
@@ -240,7 +240,7 @@ final class LibraryStore: ObservableObject {
     func organizeNow() async {
         guard !isWorking else { return }
         // Re-scan known folders for new clips. This is manual only;
-        // Auto Organize is OFF and no monitoring runs in v0.2.1.
+        // Auto Organize is OFF and no monitoring runs in v0.2.2.
         for folder in data.folders where folder.isAvailable {
             scan(folder: folder)
         }
@@ -314,6 +314,23 @@ final class LibraryStore: ObservableObject {
         if aiFailed > 0 { summary += " AI failed on \(aiFailed), basic naming used there." }
         statusMessage = summary
         save()
+    }
+
+    /// Re-runs analysis on an explicit selection (multi-select bulk
+    /// action). Unavailable clips are skipped and counted as skipped.
+    func reanalyze(clipIDs: [UUID]) async {
+        guard !isWorking, !clipIDs.isEmpty else { return }
+        refreshAvailability()
+        aiNote = AIAnalyzer.unavailableReason()
+        let wanted = Set(clipIDs)
+        let ids = data.clips
+            .filter { wanted.contains($0.id) && $0.isAvailable }
+            .map { $0.id }
+        guard !ids.isEmpty else {
+            statusMessage = "Selected clips are unavailable. Nothing re-analyzed."
+            return
+        }
+        await runAnalysis(ids: ids, skipped: clipIDs.count - ids.count)
     }
 
     func cancelOrganize() {
