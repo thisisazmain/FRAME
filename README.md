@@ -4,7 +4,7 @@ I kept wasting time opening B-roll clips one by one while editing, just to find 
 
 It's free and open source. Video clips only. macOS 14+ on Apple Silicon, and the AI naming needs macOS 27 with Apple Intelligence.
 
-<p align="center"><img src="docs/screenshots/frame-cover.png" alt="FRAME — AI B-roll clip organizer for macOS, find the right shot without opening clips one by one" width="900"></p>p>
+<p align="center"><img src="docs/screenshots/frame-cover.png" alt="FRAME — AI B-roll clip organizer for macOS, find the right shot without opening clips one by one" width="900"></p>
 
 ## How it works
 
