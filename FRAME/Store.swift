@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 
-/// Persistent library store. v0.2.2 uses a Codable JSON file in Application
+/// Persistent library store. v0.2.3 uses a Codable JSON file in Application
 /// Support (portable, easy to inspect and export). The store is kept behind
 /// this type so a SQLite implementation can replace it later without
 /// changing the views.
@@ -48,6 +48,14 @@ final class LibraryStore: ObservableObject {
         decoder.dateDecodingStrategy = .iso8601
         if let decoded = try? decoder.decode(LibraryData.self, from: raw) {
             data = decoded
+        } else {
+            // Never silently overwrite an unreadable library: keep it
+            // aside so the data can be recovered by hand.
+            let backup = supportDirectory
+                .appendingPathComponent("library-unreadable.json")
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.copyItem(at: storeURL, to: backup)
+            statusMessage = "Library file could not be read; a copy was kept as library-unreadable.json."
         }
     }
 
@@ -64,9 +72,14 @@ final class LibraryStore: ObservableObject {
     // MARK: - Security-scoped access
 
     private func beginAccess(_ url: URL) {
+        guard !accessedURLs.contains(where: { $0.path == url.path }) else { return }
         if url.startAccessingSecurityScopedResource() {
             accessedURLs.append(url)
         }
+    }
+
+    func refreshAINote() {
+        aiNote = AIAnalyzer.unavailableReason()
     }
 
     private func bookmark(for url: URL) -> Data? {
@@ -113,10 +126,16 @@ final class LibraryStore: ObservableObject {
 
     func addURLs(_ urls: [URL]) async {
         guard !urls.isEmpty else { return }
+        guard !isWorking else {
+            statusMessage = "Busy analyzing. Add clips when it finishes."
+            return
+        }
+        cancelRequested = false
         isWorking = true
         defer { isWorking = false }
         var added = 0
         for url in urls {
+            if cancelRequested { break }
             beginAccess(url)
             var isDirectory: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: url.path,
@@ -137,8 +156,12 @@ final class LibraryStore: ObservableObject {
     }
 
     private func ensureFolder(_ url: URL) -> FolderSource {
-        if let existing = data.folders.first(where: { $0.path == url.path }) {
-            return existing
+        if let index = data.folders.firstIndex(where: { $0.path == url.path }) {
+            // Re-adding a known folder is a fresh grant: refresh the
+            // bookmark so access survives relaunch.
+            data.folders[index].bookmarkData = bookmark(for: url)
+            data.folders[index].isAvailable = true
+            return data.folders[index]
         }
         let folder = FolderSource(name: url.lastPathComponent,
                                   path: url.path,
@@ -166,7 +189,12 @@ final class LibraryStore: ObservableObject {
     /// sampled fingerprint, so a file renamed outside FRAME is recognized.
     @discardableResult
     private func addClipFile(_ url: URL, folderID: UUID?) -> Bool {
-        if data.clips.contains(where: { $0.path == url.path }) {
+        if let index = data.clips.firstIndex(where: { $0.path == url.path }) {
+            if let folderID { data.clips[index].folderID = folderID }
+            if data.clips[index].bookmarkData == nil, folderID == nil {
+                data.clips[index].bookmarkData = bookmark(for: url)
+            }
+            data.clips[index].isAvailable = true
             return false
         }
         let fingerprint = try? Fingerprint.sampledFingerprint(of: url)
@@ -199,6 +227,10 @@ final class LibraryStore: ObservableObject {
 
     func removeFolder(_ folder: FolderSource) {
         data.folders.removeAll { $0.id == folder.id }
+        for index in data.clips.indices
+        where data.clips[index].folderID == folder.id {
+            data.clips[index].folderID = nil
+        }
         save()
         statusMessage = "Folder removed from FRAME. Clips already in the library stay, and your files were not touched."
     }
@@ -232,7 +264,7 @@ final class LibraryStore: ObservableObject {
     /// Clips that have never had real AI naming (e.g. processed by
     /// v0.1.0 basic naming). Shown in the banner with a Re-analyze button.
     var clipsNeedingAI: [Clip] {
-        data.clips.filter { $0.needsAIAnalysis && $0.isAvailable && $0.status != .renamed }
+        data.clips.filter { $0.needsAIAnalysis && $0.isAvailable && ![.renamed, .cancelled].contains($0.status) }
     }
 
     // MARK: - Organize
@@ -240,7 +272,7 @@ final class LibraryStore: ObservableObject {
     func organizeNow() async {
         guard !isWorking else { return }
         // Re-scan known folders for new clips. This is manual only;
-        // Auto Organize is OFF and no monitoring runs in v0.2.2.
+        // Auto Organize is OFF and no monitoring runs in v0.2.3.
         for folder in data.folders where folder.isAvailable {
             scan(folder: folder)
         }
@@ -252,13 +284,7 @@ final class LibraryStore: ObservableObject {
         // Already AI-analyzed unchanged clips stay skipped (incremental).
         let aiReady = AIAnalyzer.isReady
         let pendingIDs = data.clips
-            .filter { clip in
-                if [.discovered, .stale, .failed].contains(clip.status) {
-                    return true
-                }
-                return aiReady && clip.needsAIAnalysis
-                    && [.needsReview, .cancelled].contains(clip.status)
-            }
+            .filter { $0.isPendingOrganize(aiReady: aiReady) }
             .map { $0.id }
         let skipped = data.clips.count - pendingIDs.count
         await runAnalysis(ids: pendingIDs, skipped: skipped)
@@ -309,7 +335,9 @@ final class LibraryStore: ObservableObject {
             save()
         }
         let reviewCount = data.clips.filter { $0.status == .needsReview }.count
-        var summary = "Done. Analyzed \(processed), skipped \(skipped) already processed. \(reviewCount) waiting for your review."
+        var summary = processed == 0
+            ? "Nothing new to analyze. \(reviewCount) waiting for your review."
+            : "Done. Analyzed \(processed), skipped \(skipped). \(reviewCount) waiting for your review."
         if aiUsed > 0 { summary += " AI named \(aiUsed)." }
         if aiFailed > 0 { summary += " AI failed on \(aiFailed), basic naming used there." }
         statusMessage = summary
@@ -335,7 +363,7 @@ final class LibraryStore: ObservableObject {
 
     func cancelOrganize() {
         cancelRequested = true
-        statusMessage = "Stopping after the current clip..."
+        statusMessage = "Stopping after the current step..."
     }
 
     func reanalyze(clipID: UUID) async {
@@ -347,7 +375,15 @@ final class LibraryStore: ObservableObject {
         }
         _ = await process(clipID: clipID)
         save()
-        statusMessage = "Re-analyzed. Check the Review tab."
+        if let clip = data.clips.first(where: { $0.id == clipID }),
+           clip.status == .needsReview {
+            statusMessage = "Re-analyzed. Check the Review tab."
+        } else if let clip = data.clips.first(where: { $0.id == clipID }),
+                  let error = clip.errorMessage {
+            statusMessage = error
+        } else {
+            statusMessage = "Re-analyze did not finish. Try Organize Now."
+        }
     }
 
     @discardableResult

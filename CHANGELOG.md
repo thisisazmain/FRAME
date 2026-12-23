@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.2.3 — 2026-12-23
+
+Full UI audit after the v0.2.2 screenshot: the toolbar had a gray
+square placeholder, uneven pill groups, and "1 selected" text inside
+the undo pill. Root cause: fixed frames, an always-present empty
+spinner slot, a disabled Stop button, and text in the toolbar fighting
+macOS toolbar grouping. Fixed by simplifying, not adding:
+
+- **Toolbar rebuilt native:** only icon buttons (Add, Organize Now,
+  Re-analyze menu, Undo) plus category filter and inspector toggle.
+  No fixed frames, no placeholder slots, no text in the toolbar.
+  Progress spinner and Stop moved to the top banner, shown only while
+  working, so the toolbar never changes shape.
+- **Selection bar:** "N selected" and bulk Re-analyze / Remove /
+  Clear Selection now appear in a bar at the bottom of the Library,
+  not inside a toolbar pill.
+- **Audit fixes:** Cmd+A no longer hijacks Select All in text fields
+  (it selects clips when the grid is focused); cancelled clips no
+  longer loop back into Organize Now or the banner step; a category
+  filter that disappears resets to All instead of rendering blank;
+  empty search/category state offers a clear button; clip cards keep
+  equal height (reserved filename lines), thumbnails fill their frame,
+  unavailable clips are dimmed with a drive icon; Review rows never
+  approve a stale name after re-analysis, Approve is disabled for an
+  empty name or while analyzing; the dead "review unsure" Settings
+  toggle and disabled Auto Organize switch were replaced with honest
+  text; dropping several files is one add, not racing adds; an
+  unreadable library file is kept aside instead of overwritten;
+  sidebar selection can no longer end up empty; AI status refreshes
+  when Settings opens.
+- Visible version label: FRAME v0.2.3. Auto Organize still OFF.
+
 ## v0.2.2 — 2026-12-23
 
 Fixes from the v0.2.1 real-Mac test.

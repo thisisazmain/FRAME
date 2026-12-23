@@ -69,7 +69,7 @@ struct ContentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.2.2")
+                    Text("FRAME v0.2.3")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Text("Auto Organize: OFF")
@@ -104,32 +104,19 @@ struct ContentView: View {
                    alignment: .top)
             .navigationTitle((section ?? .library).rawValue)
             .toolbar {
+                // Native toolbar only: icon buttons, no fixed frames,
+                // no placeholder slots, no text. macOS groups these
+                // into its own pills; fighting that with frames and
+                // empty slots produced the gray-square bug in v0.2.2.
+                // Progress + Stop live in the banner instead, so the
+                // toolbar never changes shape while analyzing.
                 ToolbarItemGroup(placement: .primaryAction) {
-                    // Fixed-size progress slot: always reserved, so the
-                    // toolbar never jumps when analyzing starts/stops.
-                    ZStack {
-                        if store.isWorking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                    .frame(width: 20, height: 20)
-                    Button {
-                        store.cancelOrganize()
-                    } label: {
-                        Label("Stop", systemImage: "stop.fill")
-                    }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 32, height: 28)
-                    .help("Stop analyzing")
-                    .disabled(!store.isWorking)
                     Button {
                         presentAddPanel(store: store)
                     } label: {
                         Label("Add Clips", systemImage: "plus")
+                            .labelStyle(.iconOnly)
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 32, height: 28)
                     .help("Add clips (Cmd+O)")
                     .keyboardShortcut("o", modifiers: .command)
                     .disabled(store.isWorking)
@@ -137,9 +124,8 @@ struct ContentView: View {
                         Task { await store.organizeNow() }
                     } label: {
                         Label("Organize Now", systemImage: "wand.and.stars")
+                            .labelStyle(.iconOnly)
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 32, height: 28)
                     .help("Organize Now (Cmd+R)")
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(store.isWorking)
@@ -152,23 +138,27 @@ struct ContentView: View {
                         }
                     } label: {
                         Label("Re-analyze", systemImage: "arrow.triangle.2.circlepath")
+                            .labelStyle(.iconOnly)
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 36, height: 28)
                     .help("Re-analyze")
                     .disabled(store.isWorking || store.data.clips.isEmpty)
                     Button {
                         store.undoLastRename()
                     } label: {
                         Label("Undo Rename", systemImage: "arrow.uturn.backward")
+                            .labelStyle(.iconOnly)
                     }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 32, height: 28)
                     .help("Undo last rename")
                     .disabled(!store.canUndo || store.isWorking)
                 }
             }
         }
+        .onChange(of: section) { _, newValue in
+            // Clicking empty sidebar space can clear the selection;
+            // never leave the sidebar with nothing highlighted.
+            if newValue == nil { section = .library }
+        }
+        .onAppear { store.refreshAINote() }
         .onDrop(of: [UTType.fileURL], isTargeted: nil) { providers in
             handleDrop(providers)
         }
@@ -179,20 +169,27 @@ struct ContentView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        var handled = false
-        for provider in providers {
-            handled = true
-            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier,
-                              options: nil) { item, _ in
-                if let data = item as? Data,
-                   let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    Task { @MainActor in
-                        await store.addURLs([url])
+        let fileProviders = providers.filter {
+            $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        }
+        guard !fileProviders.isEmpty else { return false }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in fileProviders {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    _ = provider.loadObject(ofClass: URL.self) { object, _ in
+                        continuation.resume(returning: object)
                     }
                 }
+                if let url { urls.append(url) }
+            }
+            // One add for the whole drop: per-file calls raced each
+            // other on isWorking and overwrote the status message.
+            if !urls.isEmpty {
+                await store.addURLs(urls)
             }
         }
-        return handled
+        return true
     }
 }
 
@@ -209,9 +206,10 @@ struct NextStepBanner: View {
     }
 
     private var pendingCount: Int {
+        // Same predicate Organize Now uses, so the banner step and
+        // the actual queue can never disagree.
         store.data.clips.filter {
-            [.discovered, .stale, .failed].contains($0.status)
-                || ($0.needsAIAnalysis && $0.status != .renamed)
+            $0.isPendingOrganize(aiReady: AIAnalyzer.isReady)
         }.count
     }
 
@@ -234,30 +232,38 @@ struct NextStepBanner: View {
                 nextButton
             }
             HStack(spacing: 8) {
-                Text(store.statusMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                if !store.isWorking, !store.clipsNeedingAI.isEmpty {
-                    Button {
-                        Task { await store.reanalyzeAll() }
-                    } label: {
-                        Label("Re-analyze \(store.clipsNeedingAI.count) clip\(store.clipsNeedingAI.count == 1 ? "" : "s") without AI naming",
-                              systemImage: "sparkles")
+                if store.isWorking {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(store.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Button("Stop") { store.cancelOrganize() }
+                        .controlSize(.small)
+                } else {
+                    Text(store.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    if !store.clipsNeedingAI.isEmpty {
+                        Button {
+                            Task { await store.reanalyzeAll() }
+                        } label: {
+                            Label("Re-analyze \(store.clipsNeedingAI.count) clip\(store.clipsNeedingAI.count == 1 ? "" : "s") without AI naming",
+                                  systemImage: "sparkles")
+                        }
+                        .controlSize(.small)
                     }
-                    .controlSize(.small)
-                    .disabled(store.isWorking)
                 }
                 Spacer()
-                if let aiNote = store.aiNote {
-                    Label(aiNote, systemImage: "info.circle")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.trailing)
-                }
             }
-            .frame(minHeight: 22)
+            if let aiNote = store.aiNote {
+                Label(aiNote, systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -273,6 +279,8 @@ struct NextStepBanner: View {
                                  ? Color.accentColor : Color.secondary)
             Text(title)
                 .font(.caption)
+                .lineLimit(1)
+                .fixedSize()
                 .fontWeight(number == currentStep ? .semibold : .regular)
                 .foregroundStyle(number == currentStep
                                  ? Color.primary : Color.secondary)
@@ -359,7 +367,10 @@ struct LibraryView: View {
     }
 
     private var selectedClips: [Clip] {
-        filtered.filter { selectedIDs.contains($0.id) }
+        // From the whole library, not the filtered grid, so the
+        // "N selected" count and bulk actions always agree even
+        // after the search/filter changes.
+        store.data.clips.filter { selectedIDs.contains($0.id) }
     }
 
     private var singleSelected: Clip? {
@@ -380,8 +391,17 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filtered.isEmpty {
-                ContentUnavailableView.search(text: searchText)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label("No matching clips", systemImage: "magnifyingglass")
+                } description: {
+                    Text("Nothing matches the current search and category.")
+                } actions: {
+                    Button("Clear Search and Category") {
+                        searchText = ""
+                        categoryFilter = "All"
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
@@ -391,7 +411,11 @@ struct LibraryView: View {
                                      isSelected: selectedIDs.contains(clip.id))
                                 .onTapGesture { handleTap(on: clip) }
                                 .onDrag {
-                                    NSItemProvider(object: clip.url as NSURL)
+                                    // Never hand Resolve/Finder a
+                                    // file that is not there.
+                                    clip.isAvailable
+                                        ? NSItemProvider(object: clip.url as NSURL)
+                                        : NSItemProvider()
                                 }
                                 .contextMenu { contextMenu(for: clip) }
                         }
@@ -405,7 +429,7 @@ struct LibraryView: View {
         // Selection highlight lives on the individual clip cards only.
         .focusable()
         .focusEffectDisabled()
-        .onKeyPress(.delete) {
+        .onKeyPress(keys: [.delete, .deleteForward], phases: .down) { _ in
             guard !selectedIDs.isEmpty else { return .ignored }
             pendingRemovalIDs = selectedClips.map { $0.id }
             return .handled
@@ -420,6 +444,13 @@ struct LibraryView: View {
             .publisher(for: .frameSelectAllClips)) { _ in
             selectedIDs = Set(filtered.map { $0.id })
             anchorID = filtered.first?.id
+        }
+        .onChange(of: categories) { _, newCategories in
+            // A category can disappear (clips removed/re-analyzed);
+            // a picker value with no matching tag renders blank.
+            if !newCategories.contains(categoryFilter) {
+                categoryFilter = "All"
+            }
         }
         .onChange(of: store.data.clips.map { $0.id }) { _, ids in
             selectedIDs.formIntersection(Set(ids))
@@ -448,29 +479,50 @@ struct LibraryView: View {
         }
         .searchable(text: $searchText,
                     placement: .toolbar,
-                    prompt: "Search clips — try knife, cutting potato, overhead")
+                    prompt: "Search clips")
         .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Text(selectedIDs.isEmpty ? "" : "\(selectedIDs.count) selected")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 84, alignment: .trailing)
-            }
             ToolbarItem(placement: .automatic) {
                 Picker("Category", selection: $categoryFilter) {
                     ForEach(categories, id: \.self) { Text($0).tag($0) }
                 }
-                .frame(width: 160)
+                .help("Filter by category")
             }
             ToolbarItem(placement: .automatic) {
                 Button {
                     inspectorShown.toggle()
                 } label: {
                     Label("Inspector", systemImage: "sidebar.right")
-                }
                 .labelStyle(.iconOnly)
-                .frame(width: 32, height: 28)
+                }
                 .help("Show or hide clip details")
+            }
+        }
+        // Selection bar: count + bulk actions live here, NOT in the
+        // toolbar (text inside a toolbar pill was a v0.2.2 bug).
+        .safeAreaInset(edge: .bottom) {
+            if !selectedIDs.isEmpty {
+                HStack(spacing: 12) {
+                    Text("\(selectedIDs.count) selected")
+                        .font(.caption.weight(.medium))
+                    Button("Re-analyze Selected") {
+                        let ids = selectedClips.map { $0.id }
+                        Task { await store.reanalyze(clipIDs: ids) }
+                    }
+                    .disabled(store.isWorking)
+                    Button("Remove from Library", role: .destructive) {
+                        pendingRemovalIDs = selectedClips.map { $0.id }
+                    }
+                    .disabled(store.isWorking)
+                    Spacer()
+                    Button("Clear Selection") {
+                        selectedIDs = []
+                        anchorID = nil
+                    }
+                }
+                .controlSize(.small)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.bar)
             }
         }
         .inspector(isPresented: $inspectorShown) {
@@ -538,7 +590,6 @@ struct LibraryView: View {
             selectedIDs = [clip.id]
             anchorID = clip.id
         }
-        inspectorShown = true
     }
 
     @ViewBuilder
@@ -597,8 +648,11 @@ struct ClipCard: View {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .opacity(clip.isAvailable ? 1 : 0.45)
                 } else {
-                    Image(systemName: "film")
+                    Image(systemName: clip.isAvailable
+                          ? "film" : "externaldrive.badge.exclamationmark")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -608,10 +662,12 @@ struct ClipCard: View {
 
             Text(clip.currentFilename)
                 .font(.caption.weight(.medium))
-                .lineLimit(2)
+                .lineLimit(2, reservesSpace: true)
+                .truncationMode(.middle)
             HStack(spacing: 6) {
                 Text(clip.category)
                     .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Color.accentColor.opacity(0.18))
@@ -619,6 +675,7 @@ struct ClipCard: View {
                 Text(statusText)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
                 if clip.duration > 0 {
                     Text(durationText)
@@ -702,6 +759,7 @@ struct ClipDetailView: View {
                 }
                 Text(clip.currentFilename)
                     .font(.headline)
+                    .textSelection(.enabled)
                 if clip.originalFilename != clip.currentFilename {
                     Text("Original: \(clip.originalFilename)")
                         .font(.caption)
@@ -720,7 +778,9 @@ struct ClipDetailView: View {
                     detailRow("Objects", clip.objects.joined(separator: ", "))
                 }
                 detailRow("Named by", clip.aiAnalyzed ? "AI (on this Mac)" : "Basic")
-                detailRow("Confidence", String(format: "%.0f%%", clip.confidence * 100))
+                if clip.analyzedAt != nil {
+                    detailRow("Confidence", String(format: "%.0f%%", clip.confidence * 100))
+                }
                 if clip.width > 0 {
                     detailRow("Size", "\(clip.width) × \(clip.height)")
                 }
@@ -741,15 +801,14 @@ struct ClipDetailView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
-                HStack {
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([clip.url])
-                    }
-                    Button("Open in QuickTime") {
-                        NSWorkspace.shared.open(clip.url)
-                    }
-                    .disabled(!clip.isAvailable)
+                Button("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([clip.url])
                 }
+                .disabled(!clip.isAvailable)
+                Button("Open in QuickTime") {
+                    NSWorkspace.shared.open(clip.url)
+                }
+                .disabled(!clip.isAvailable)
                 Button("Copy Path") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(clip.path, forType: .string)
@@ -761,6 +820,7 @@ struct ClipDetailView: View {
                 Button("Remove from Library", role: .destructive) {
                     showRemoveConfirm = true
                 }
+                .disabled(store.isWorking)
                 .confirmationDialog(
                     "Remove from library?",
                     isPresented: $showRemoveConfirm
@@ -776,8 +836,8 @@ struct ClipDetailView: View {
                 Text("Tip: drag a clip card into DaVinci Resolve.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Spacer()
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(14)
         }
     }
@@ -853,6 +913,7 @@ struct ReviewRow: View {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     Image(systemName: "film").foregroundStyle(.secondary)
                 }
@@ -864,7 +925,7 @@ struct ReviewRow: View {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Text(clip.category)
-                        .font(.caption)
+                        .font(.caption2.weight(.semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
                         .background(Color.accentColor.opacity(0.18))
@@ -903,18 +964,28 @@ struct ReviewRow: View {
                         store.approve(clipID: clip.id, editedName: editedName)
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(store.isWorking
+                              || editedName.trimmingCharacters(
+                                    in: .whitespacesAndNewlines).isEmpty)
                     Button("Cancel") {
                         store.cancel(clipID: clip.id)
                     }
+                    .disabled(store.isWorking)
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([clip.url])
                     }
+                    .disabled(!clip.isAvailable)
                 }
             }
         }
         .padding(12)
         .background(Color.secondary.opacity(0.07))
         .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onChange(of: clip.proposedName) { _, newName in
+            // Re-analysis can replace the suggestion while this row
+            // is on screen; never show/approve the stale name.
+            if let newName { editedName = newName }
+        }
     }
 }
 
@@ -937,6 +1008,7 @@ struct ImportView: View {
                         Label("Choose Files or Folder", systemImage: "folder.badge.plus")
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(store.isWorking)
                     Button {
                         Task { await store.organizeNow() }
                     } label: {
@@ -962,11 +1034,14 @@ struct ImportView: View {
                                      : "Unavailable — drive may be unplugged. Nothing was deleted.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                             Spacer()
                             Button("Remove Folder") {
                                 store.removeFolder(folder)
                             }
+                            .disabled(store.isWorking)
                         }
                         .padding(10)
                         .background(Color.secondary.opacity(0.07))
@@ -988,7 +1063,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.2.2")
+                LabeledContent("Version", value: "FRAME v0.2.3")
                 LabeledContent("Clips", value: "\(store.data.clips.count)")
             }
             Section("AI Naming") {
@@ -1004,18 +1079,15 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section("Auto Organize") {
-                Toggle("Auto Organize", isOn: .constant(false))
-                    .disabled(true)
-                Text("OFF. Folder monitoring is coming in a later version. Nothing runs automatically — use Organize Now.")
+                LabeledContent("Auto Organize", value: "OFF")
+                Text("Folder monitoring is coming in a later version. Nothing runs automatically — use Organize Now.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             Section("Naming") {
                 Toggle("Keep original filename as suffix (for example __C0001)",
                        isOn: suffixBinding)
-                Toggle("Always ask me to review unsure clips",
-                       isOn: reviewBinding)
-                Text("Name pattern: shot_action_objects_001__original.ext — unknown parts are left out, never guessed.")
+                Text("Name pattern: shot_action_objects_001__original.ext — unknown parts are left out, never guessed. Every suggestion waits for your review; nothing is renamed automatically. The suffix setting applies to names suggested from now on.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1028,10 +1100,11 @@ struct SettingsView: View {
                 Button("Clear Thumbnail Cache") {
                     store.clearThumbnailCache()
                 }
+                .disabled(store.isWorking)
             }
         }
         .formStyle(.grouped)
-        .padding(10)
+        .onAppear { store.refreshAINote() }
     }
 
     private var suffixBinding: Binding<Bool> {
@@ -1045,14 +1118,4 @@ struct SettingsView: View {
         )
     }
 
-    private var reviewBinding: Binding<Bool> {
-        Binding(
-            get: { store.data.settings.reviewLowConfidence },
-            set: { value in
-                var settings = store.data.settings
-                settings.reviewLowConfidence = value
-                store.updateSettings(settings)
-            }
-        )
-    }
 }

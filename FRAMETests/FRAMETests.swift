@@ -219,4 +219,26 @@ final class FRAMETests: XCTestCase {
             fileExtension: "MP4", includeOriginalSuffix: true)
         XCTAssertEqual(name, "front_holding_knife_001__C0779.MP4")
     }
+
+    /// Cancelled clips must never loop back into Organize Now, and
+    /// unavailable clips are never queued (v0.2.3 audit).
+    func testPendingOrganizePredicate() {
+        var clip = Clip(path: "/tmp/C0779.MP4",
+                        originalFilename: "C0779.MP4",
+                        currentFilename: "C0779.MP4",
+                        fileExtension: "MP4")
+        clip.status = .discovered
+        XCTAssertTrue(clip.isPendingOrganize(aiReady: true))
+        clip.status = .cancelled
+        clip.aiAnalyzed = false
+        XCTAssertFalse(clip.isPendingOrganize(aiReady: true))
+        clip.status = .needsReview
+        XCTAssertTrue(clip.isPendingOrganize(aiReady: true))
+        XCTAssertFalse(clip.isPendingOrganize(aiReady: false))
+        clip.aiAnalyzed = true
+        XCTAssertFalse(clip.isPendingOrganize(aiReady: true))
+        clip.status = .discovered
+        clip.isAvailable = false
+        XCTAssertFalse(clip.isPendingOrganize(aiReady: true))
+    }
 }

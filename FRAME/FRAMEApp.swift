@@ -23,7 +23,9 @@ struct FRAMEApp: App {
                     NotificationCenter.default
                         .post(name: .frameSelectAllClips, object: nil)
                 }
-                .keyboardShortcut("a", modifiers: .command)
+                // No Cmd+A shortcut here: it would hijack Select All
+                // in the search field and Review name fields. Cmd+A
+                // selects clips when the Library grid is focused.
             }
             CommandMenu("Organize") {
                 Button("Organize Now") {

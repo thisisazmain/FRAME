@@ -64,6 +64,15 @@ struct Clip: Identifiable, Codable, Equatable {
     /// was processed by v0.1.0 basic naming, or AI was unavailable then).
     /// Such clips must not be skipped forever by Organize Now.
     var needsAIAnalysis: Bool { !aiAnalyzed }
+
+    /// Whether Organize Now should analyze this clip. Cancelled means
+    /// the user said skip — it must never loop back into the queue.
+    /// Unavailable clips are never queued.
+    func isPendingOrganize(aiReady: Bool) -> Bool {
+        guard isAvailable else { return false }
+        if [.discovered, .stale, .failed].contains(status) { return true }
+        return aiReady && needsAIAnalysis && status == .needsReview
+    }
 }
 
 struct RenameRecord: Identifiable, Codable, Equatable {
