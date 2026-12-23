@@ -6,6 +6,10 @@ It's free and open source. Video clips only. macOS 14+ on Apple Silicon, and the
 
 <p align="center"><img src="docs/screenshots/frame-cover.png" alt="FRAME — AI B-roll clip organizer for macOS, find the right shot without opening clips one by one" width="900"></p>
 
+## Download
+
+[Download FRAME for Mac](https://github.com/thisisazmain/FRAME/releases/latest) — get `FRAME-v0.2.5.dmg`, drag FRAME into Applications, then right-click FRAME and choose Open the first time (not notarized yet). Apple Silicon, macOS 14+. AI naming needs macOS 27 with Apple Intelligence.
+
 ## How it works
 
 1. Add clips by drag-and-drop, or choose files/a folder (external hard disk OK).
