@@ -49,15 +49,24 @@ jobs:
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=YES
 
-      - name: Package app
+      - name: Package app (DMG + ZIP + checksum)
         run: |
           APP_PATH="build/Build/Products/Release/FRAME.app"
           test -d "$APP_PATH"
           ditto -c -k --keepParent "$APP_PATH" FRAME-v0.2.5.zip
-          ls -lh FRAME-v0.2.5.zip
+          mkdir -p dmg-staging
+          cp -R "$APP_PATH" dmg-staging/
+          ln -s /Applications dmg-staging/Applications
+          hdiutil create -volname "FRAME v0.2.5" -srcfolder dmg-staging -ov -format UDZO FRAME-v0.2.5.dmg
+          shasum -a 256 FRAME-v0.2.5.dmg FRAME-v0.2.5.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          ls -lh FRAME-v0.2.5.dmg FRAME-v0.2.5.zip
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
           name: FRAME-v0.2.5
-          path: FRAME-v0.2.5.zip
+          path: |
+            FRAME-v0.2.5.dmg
+            FRAME-v0.2.5.zip
+            SHA256SUMS.txt
