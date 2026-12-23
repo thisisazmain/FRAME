@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+
+# Xcode / generated project (regenerate with: xcodegen generate)
+FRAME.xcodeproj/
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+
+# Build artifacts
+*.zip
+*.dmg
+*.app/
+
+# Editor
+.vscode/

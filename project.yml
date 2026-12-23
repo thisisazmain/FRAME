@@ -1,0 +1,60 @@
+name: FRAME
+options:
+  bundleIdPrefix: com.thisisazmain
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+
+targets:
+  FRAME:
+    type: application
+    platform: macOS
+    sources:
+      - path: FRAME
+        excludes:
+          - Info.plist
+          - FRAME.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.thisisazmain.frame
+        PRODUCT_NAME: FRAME
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: FRAME/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: FRAME/FRAME.entitlements
+        SWIFT_VERSION: "5.0"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        ARCHS: arm64
+        ONLY_ACTIVE_ARCH: NO
+
+  FRAMETests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - FRAMETests
+    dependencies:
+      - target: FRAME
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.thisisazmain.frame.tests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        ARCHS: arm64
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/FRAME.app/Contents/MacOS/FRAME"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+
+schemes:
+  FRAME:
+    build:
+      targets:
+        FRAME: all
+        FRAMETests: [test]
+    test:
+      targets:
+        - FRAMETests
+    run:
+      config: Debug
+    archive:
+      config: Release

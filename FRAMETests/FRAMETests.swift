@@ -1,0 +1,83 @@
+import XCTest
+@testable import FRAME
+
+final class FRAMETests: XCTestCase {
+
+    func testSanitize() {
+        XCTAssertEqual(Naming.sanitize("Overhead Table! Coffee"), "overhead_table_coffee")
+        XCTAssertEqual(Naming.sanitize("  --Hello__World-- "), "hello_world")
+        XCTAssertEqual(Naming.sanitize("Café"), "cafe")
+    }
+
+    func testProposedNameOmitsUnknownAndKeepsOriginalSuffix() {
+        let name = Naming.proposedName(
+            shot: "overhead", movement: "unknown", subject: "table",
+            place: nil, sequence: 1, originalStem: "C0001",
+            fileExtension: "mp4", includeOriginalSuffix: true)
+        XCTAssertEqual(name, "overhead_table_001__C0001.mp4")
+    }
+
+    func testProposedNameWithoutSuffixAndNoFields() {
+        let name = Naming.proposedName(
+            shot: nil, movement: nil, subject: nil, place: nil,
+            sequence: 2, originalStem: "C0009", fileExtension: "MOV",
+            includeOriginalSuffix: false)
+        XCTAssertEqual(name, "clip_002.MOV")
+    }
+
+    func testCollisionSuffixIsDeterministicAndCaseInsensitive() {
+        let existing: Set<String> = ["overhead_table_001__C0001.mp4",
+                                     "overhead_table_001__C0001_002.mp4"]
+        let result = Naming.collisionFreeName(
+            desired: "Overhead_Table_001__C0001.MP4", existing: existing)
+        XCTAssertEqual(result, "Overhead_Table_001__C0001_003.MP4")
+    }
+
+    func testAutoOrganizeDefaultsOff() {
+        XCTAssertFalse(AppSettings().autoOrganizeEnabled)
+        XCTAssertFalse(LibraryData().settings.autoOrganizeEnabled)
+    }
+
+    func testCategoryMapping() {
+        XCTAssertEqual(CategoryMapper.category(for: ["coffee", "cup"]), "food")
+        XCTAssertEqual(CategoryMapper.category(for: ["mountain", "sky"]), "nature")
+        XCTAssertEqual(CategoryMapper.category(for: ["somethingelse"]), "other")
+        XCTAssertEqual(CategoryMapper.shotType(for: ["aerial_view"]), "overhead")
+        XCTAssertNil(CategoryMapper.shotType(for: ["coffee"]))
+    }
+
+    func testFingerprintStableAndChangesWithContent() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("clip.mp4")
+        try Data(repeating: 7, count: 200_000).write(to: file)
+        let first = try Fingerprint.sampledFingerprint(of: file)
+        let second = try Fingerprint.sampledFingerprint(of: file)
+        XCTAssertEqual(first, second)
+        try Data(repeating: 9, count: 200_000).write(to: file)
+        let changed = try Fingerprint.sampledFingerprint(of: file)
+        XCTAssertNotEqual(first, changed)
+    }
+
+    func testSafeRenameNeverOverwrites() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = dir.appendingPathComponent("C0001.mp4")
+        let existing = dir.appendingPathComponent("overhead_table_001__C0001.mp4")
+        try Data([1]).write(to: source)
+        try Data([2]).write(to: existing)
+        let result = try RenameService.safeRename(
+            source: source, desiredFilename: "overhead_table_001__C0001.mp4")
+        XCTAssertEqual(result.lastPathComponent, "overhead_table_001__C0001_002.mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: existing.path))
+        XCTAssertEqual(try Data(contentsOf: existing), Data([2]))
+
+        let restored = try RenameService.renameBack(current: result,
+                                                    originalFilename: "C0001.mp4")
+        XCTAssertEqual(restored.lastPathComponent, "C0001.mp4")
+    }
+}
