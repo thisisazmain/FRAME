@@ -1,12 +1,8 @@
 # FRAME — AI B-roll Clip Organizer for macOS
 
-A clip organizer for editing. FRAME looks at your B-roll clips, suggests a
-descriptive name and category for each one, and lets you search your clips
-(for example "overhead") and drag the right shot into DaVinci Resolve —
-instead of opening clips one by one while editing.
+I kept wasting time opening B-roll clips one by one while editing, just to find one shot. So I made FRAME. It looks at your clips, suggests a clear name and category for each one, and then you can search something like “holding knife” and drag the right shot straight into DaVinci Resolve.
 
-Free and open source. Video clips only. macOS 14+, Apple Silicon.
-AI naming needs macOS 27 with Apple Intelligence (see below).
+It's free and open source. Video clips only. macOS 14+ on Apple Silicon, and the AI naming needs macOS 27 with Apple Intelligence.
 
 ## How it works
 
