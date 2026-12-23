@@ -1358,11 +1358,6 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .onAppear { store.refreshAINote() }
-        .onReceive(NotificationCenter.default
-            .publisher(for: .frameFocusSearch)) { _ in
-            section = .library
-            searchFocusRequest += 1
-        }
     }
 
     private var suffixBinding: Binding<Bool> {
