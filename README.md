@@ -1,4 +1,4 @@
-# FRAME v0.2.5
+# FRAME — AI B-roll Clip Organizer for macOS
 
 A clip organizer for editing. FRAME looks at your B-roll clips, suggests a
 descriptive name and category for each one, and lets you search your clips
@@ -105,3 +105,23 @@ No hand-edited Xcode project. `project.yml` (XcodeGen) generates it.
   then open `FRAME.xcodeproj`.
 
 Full approved spec: `docs/SPEC.md`. Changes: `CHANGELOG.md`.
+
+
+## FAQ
+
+**Is FRAME free?**
+Yes — free and open source.
+
+**Does my footage get uploaded anywhere?**
+No. AI naming runs on your Mac with Apple Intelligence. Cloud AI is off by default, and your clips stay where they are — FRAME never moves or deletes them.
+
+**Will it rename my files without asking?**
+No. Nothing runs automatically. You press Organize Now, review every suggested name, and only approved clips are renamed in place. You can revert to the original name anytime.
+
+**What do I need?**
+macOS 14+ on Apple Silicon. AI naming needs macOS 27 with Apple Intelligence.
+
+**Which editors does it work with?**
+Search your clips in FRAME and drag the right shot into DaVinci Resolve, or Show in Finder to use it anywhere.
+
+Made by [thisisazmain](https://github.com/thisisazmain).
