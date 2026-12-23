@@ -68,6 +68,15 @@ struct Clip: Identifiable, Codable, Equatable {
     /// Whether Organize Now should analyze this clip. Cancelled means
     /// the user said skip — it must never loop back into the queue.
     /// Unavailable clips are never queued.
+    /// True when this clip was renamed by FRAME and can go back to
+    /// its original filename. Availability (file actually present)
+    /// is checked again at revert time in the store.
+    var canRevertToOriginal: Bool {
+        status == .renamed
+            && !originalFilename.isEmpty
+            && currentFilename != originalFilename
+    }
+
     func isPendingOrganize(aiReady: Bool) -> Bool {
         guard isAvailable else { return false }
         if [.discovered, .stale, .failed].contains(status) { return true }
@@ -168,5 +177,62 @@ extension Clip {
         action = try c.decodeIfPresent(String.self, forKey: .action)
         objects = try c.decodeIfPresent([String].self, forKey: .objects) ?? []
         aiAnalyzed = try c.decodeIfPresent(Bool.self, forKey: .aiAnalyzed) ?? false
+    }
+}
+
+// MARK: - Keyword search
+
+/// Token-based clip search. The query is split into words; EVERY
+/// word must match somewhere in the clip's fields (filename,
+/// original/suggested name, category, shot, action, subject, place,
+/// objects, tags, description), so "holding knife", "cutting knife"
+/// and "potato knife" all find the right clip even though no single
+/// field contains that exact phrase. Underscores count as spaces,
+/// matching is case-insensitive, and a word matches partially
+/// ("knif" finds "knife"). Score ranks better matches first:
+/// exact word > word prefix > substring, plus a phrase bonus.
+enum ClipSearch {
+    static func tokens(in text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    static func searchableFields(of clip: Clip) -> [String] {
+        [clip.currentFilename, clip.originalFilename,
+         clip.proposedName ?? "", clip.category,
+         clip.shotType ?? "", clip.movement ?? "",
+         clip.action ?? "", clip.subject ?? "", clip.place ?? "",
+         clip.clipDescription ?? ""]
+            + clip.objects + clip.tags
+    }
+
+    /// nil when the clip does not match; higher is a better match.
+    /// An empty query matches everything with score 0.
+    static func score(clip: Clip, query: String) -> Int? {
+        let queryTokens = tokens(in: query)
+        if queryTokens.isEmpty { return 0 }
+        let fields = searchableFields(of: clip)
+        let words = fields.flatMap { tokens(in: $0) }
+        let haystack = fields.joined(separator: " ").lowercased()
+            .replacingOccurrences(of: "_", with: " ")
+        var total = 0
+        for token in queryTokens {
+            if words.contains(token) {
+                total += 3
+            } else if words.contains(where: { $0.hasPrefix(token) }) {
+                total += 2
+            } else if haystack.contains(token) {
+                total += 1
+            } else {
+                return nil
+            }
+        }
+        // Exact phrase (e.g. a "holding knife" tag) ranks first.
+        if queryTokens.count > 1,
+           haystack.contains(queryTokens.joined(separator: " ")) {
+            total += 5
+        }
+        return total
     }
 }

@@ -1,5 +1,32 @@
 # Changelog
 
+## v0.2.4 — 2026-12-23
+
+From the v0.2.3 real-Mac test (naming now good: holding_knife,
+cutting_potato_knife, side_profile):
+
+- **Revert to Original Name:** right-click a renamed clip, use its
+  detail panel, or select several (Cmd+A / Shift / Cmd+click) and
+  right-click / use the selection bar to rename files back to their
+  original names, with a confirmation showing the count. Collision-
+  safe (numbered suffix if the original name is taken, never
+  overwrites), folder-permission grant reused, Undo still works.
+- **Search always visible:** the Library now has a permanent search
+  field at the top (magnifier, clear button, result count, category
+  filter beside it, Cmd+F focuses it) instead of a hidden toolbar
+  search icon. The empty-results state keeps the field visible and
+  offers Clear Search.
+- **Keyword search:** every typed word must match somewhere across
+  filename, original/suggested name, category, shot, action,
+  subject, place, objects, tags and description; underscores count
+  as spaces, partial words match ("knif" finds "knife"), best
+  matches rank first. "holding knife", "cutting knife" and
+  "potato knife" all find the cutting-potato clip.
+- **Blank-space deselect:** clicking empty space in the Library grid
+  clears the selection (implemented after v0.2.3 was pushed, ships
+  here).
+- Visible version label: FRAME v0.2.4. Auto Organize still OFF.
+
 ## v0.2.3 — 2026-12-23
 
 Full UI audit after the v0.2.2 screenshot: the toolbar had a gray

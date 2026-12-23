@@ -18,6 +18,13 @@ struct FRAMEApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
             }
+            CommandGroup(after: .textEditing) {
+                Button("Find Clips") {
+                    NotificationCenter.default
+                        .post(name: .frameFocusSearch, object: nil)
+                }
+                .keyboardShortcut("f", modifiers: .command)
+            }
             CommandGroup(after: .pasteboard) {
                 Button("Select All Clips") {
                     NotificationCenter.default

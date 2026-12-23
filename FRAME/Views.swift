@@ -8,6 +8,9 @@ extension Notification.Name {
     /// Edit > Select All Clips (Cmd+A) from the menu bar.
     static let frameSelectAllClips =
         Notification.Name("frameSelectAllClips")
+    /// Edit > Find Clips (Cmd+F): focus the Library search field.
+    static let frameFocusSearch =
+        Notification.Name("frameFocusSearch")
 }
 
 enum AppSection: String, CaseIterable, Identifiable {
@@ -69,7 +72,7 @@ struct ContentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.2.3")
+                    Text("FRAME v0.2.4")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Text("Auto Organize: OFF")
@@ -336,34 +339,39 @@ struct LibraryView: View {
     /// clip when exactly one is selected, a summary otherwise.
     @State private var selectedIDs: Set<UUID> = []
     @State private var anchorID: UUID?
+    /// Keeps Delete / Cmd+A working after a blank-space click
+    /// clears the selection (see clearSelection()).
+    @FocusState private var gridFocused: Bool
     @State private var inspectorShown = true
     @State private var pendingRemovalIDs: [UUID] = []
+    @State private var pendingRevertIDs: [UUID] = []
+    @FocusState private var searchFocused: Bool
 
     private var categories: [String] {
         ["All"] + Array(Set(store.data.clips.map { $0.category })).sorted()
     }
 
     private var filtered: [Clip] {
-        store.data.clips.filter { clip in
-            let categoryOK = categoryFilter == "All" || clip.category == categoryFilter
-            let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
-            guard categoryOK else { return false }
-            if query.isEmpty { return true }
-            // Search covers filename, original name, suggested name,
-            // category, shot, action, subject, place, description,
-            // specific objects and keyword tags (incl. phrases like
-            // "holding knife"). Every typed word must match somewhere.
-            let haystack = ([clip.currentFilename, clip.originalFilename,
-                             clip.proposedName ?? "", clip.category,
-                             clip.subject ?? "", clip.place ?? "",
-                             clip.shotType ?? "", clip.movement ?? "",
-                             clip.action ?? "", clip.clipDescription ?? ""]
-                            + clip.tags + clip.objects)
-                .joined(separator: " ")
-                .lowercased()
-                .replacingOccurrences(of: "_", with: " ")
-            return query.split(separator: " ").allSatisfy { haystack.contains($0) }
-        }
+        // Token keyword search (ClipSearch): every typed word must
+        // match somewhere across name/category/shot/action/objects/
+        // tags/description, partial words match, best matches first.
+        // Library order is kept for equal scores.
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scored: [(offset: Int, clip: Clip, score: Int)] =
+            store.data.clips.enumerated().compactMap { offset, clip in
+                guard categoryFilter == "All" || clip.category == categoryFilter,
+                      let score = ClipSearch.score(clip: clip, query: query)
+                else { return nil }
+                return (offset, clip, score)
+            }
+        return scored
+            .sorted { $0.score != $1.score
+                ? $0.score > $1.score : $0.offset < $1.offset }
+            .map { $0.clip }
+    }
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var selectedClips: [Clip] {
@@ -379,6 +387,59 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            searchBar
+            Divider()
+            libraryContent
+        }
+    }
+
+    /// Always-visible search: finding clips is the point of FRAME,
+    /// so the field is never hidden behind a toolbar icon.
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                TextField("Search clips — try 'holding knife'",
+                          text: $searchText)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    .onSubmit { gridFocused = true }
+                if isSearching {
+                    Button {
+                        searchText = ""
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear search")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.secondary.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            if isSearching {
+                Text(filtered.count == 1 ? "1 result" : "\(filtered.count) results")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            Picker("Category", selection: $categoryFilter) {
+                ForEach(categories, id: \.self) { Text($0).tag($0) }
+            }
+            .labelsHidden()
+            .help("Filter by category")
+            .fixedSize()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    private var libraryContent: some View {
         Group {
             if store.data.clips.isEmpty {
                 ContentUnavailableView {
@@ -394,7 +455,7 @@ struct LibraryView: View {
                 ContentUnavailableView {
                     Label("No matching clips", systemImage: "magnifyingglass")
                 } description: {
-                    Text("Nothing matches the current search and category.")
+                    Text(isSearching ? "No clip matches \"\(searchText)\". Try fewer or different words — for example \"knife\" or \"cutting potato\"." : "Nothing matches the current category.")
                 } actions: {
                     Button("Clear Search and Category") {
                         searchText = ""
@@ -403,24 +464,46 @@ struct LibraryView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
-                              spacing: 14) {
-                        ForEach(filtered) { clip in
-                            ClipCard(clip: clip,
-                                     isSelected: selectedIDs.contains(clip.id))
-                                .onTapGesture { handleTap(on: clip) }
-                                .onDrag {
-                                    // Never hand Resolve/Finder a
-                                    // file that is not there.
-                                    clip.isAvailable
-                                        ? NSItemProvider(object: clip.url as NSURL)
-                                        : NSItemProvider()
-                                }
-                                .contextMenu { contextMenu(for: clip) }
+                // GeometryReader only to size the blank area: the
+                // grid is at least as tall as the viewport, so the
+                // empty space below/between cards is part of the
+                // scroll content and can receive the deselect tap.
+                // Taller content still grows and scrolls normally.
+                GeometryReader { geometry in
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 14)],
+                                  spacing: 14) {
+                            ForEach(filtered) { clip in
+                                ClipCard(clip: clip,
+                                         isSelected: selectedIDs.contains(clip.id))
+                                    .onTapGesture { handleTap(on: clip) }
+                                    .onDrag {
+                                        // Never hand Resolve/Finder a
+                                        // file that is not there.
+                                        clip.isAvailable
+                                            ? NSItemProvider(object: clip.url as NSURL)
+                                            : NSItemProvider()
+                                    }
+                                    .contextMenu { contextMenu(for: clip) }
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity,
+                               minHeight: geometry.size.height,
+                               alignment: .top)
+                        // Blank-space click deselects (Finder-style).
+                        // This layer sits BEHIND the cards, so card
+                        // clicks, Cmd/Shift multi-select, drag-out
+                        // and context menus hit the card first and
+                        // never reach it; only gaps and empty area
+                        // do. A tap (not a drag) leaves scrolling
+                        // untouched, and right-clicks don't clear.
+                        .background {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .onTapGesture { clearSelection() }
                         }
                     }
-                    .padding(14)
                 }
             }
         }
@@ -428,6 +511,7 @@ struct LibraryView: View {
         // whole panel (v0.2.1 drew a blue border around the grid).
         // Selection highlight lives on the individual clip cards only.
         .focusable()
+        .focused($gridFocused)
         .focusEffectDisabled()
         .onKeyPress(keys: [.delete, .deleteForward], phases: .down) { _ in
             guard !selectedIDs.isEmpty else { return .ignored }
@@ -477,16 +561,29 @@ struct LibraryView: View {
                  ? "The clip will be removed from FRAME only. The file itself stays exactly where it is and is not deleted."
                  : "\(pendingRemovalIDs.count) clips will be removed from FRAME only. The files themselves stay exactly where they are and are not deleted.")
         }
-        .searchable(text: $searchText,
-                    placement: .toolbar,
-                    prompt: "Search clips")
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Picker("Category", selection: $categoryFilter) {
-                    ForEach(categories, id: \.self) { Text($0).tag($0) }
-                }
-                .help("Filter by category")
+        .confirmationDialog(
+            pendingRevertIDs.count == 1
+                ? "Revert to original name?"
+                : "Revert \(pendingRevertIDs.count) clips to original names?",
+            isPresented: Binding(
+                get: { !pendingRevertIDs.isEmpty },
+                set: { if !$0 { pendingRevertIDs = [] } })
+        ) {
+            Button("Revert to Original Name") {
+                store.revertToOriginal(clipIDs: pendingRevertIDs)
+                pendingRevertIDs = []
             }
+            Button("Cancel", role: .cancel) { pendingRevertIDs = [] }
+        } message: {
+            Text(pendingRevertIDs.count == 1
+                 ? "The file will be renamed back to its original name. If that name is taken, a numbered suffix is used — nothing is overwritten."
+                 : "\(pendingRevertIDs.count) files will be renamed back to their original names. If a name is taken, a numbered suffix is used — nothing is overwritten.")
+        }
+        .onReceive(NotificationCenter.default
+            .publisher(for: .frameFocusSearch)) { _ in
+            searchFocused = true
+        }
+        .toolbar {
             ToolbarItem(placement: .automatic) {
                 Button {
                     inspectorShown.toggle()
@@ -509,15 +606,19 @@ struct LibraryView: View {
                         Task { await store.reanalyze(clipIDs: ids) }
                     }
                     .disabled(store.isWorking)
+                    Button("Revert to Original Names") {
+                        pendingRevertIDs = selectedClips
+                            .filter { $0.canRevertToOriginal }
+                            .map { $0.id }
+                    }
+                    .disabled(store.isWorking
+                              || !selectedClips.contains { $0.canRevertToOriginal })
                     Button("Remove from Library", role: .destructive) {
                         pendingRemovalIDs = selectedClips.map { $0.id }
                     }
                     .disabled(store.isWorking)
                     Spacer()
-                    Button("Clear Selection") {
-                        selectedIDs = []
-                        anchorID = nil
-                    }
+                    Button("Clear Selection") { clearSelection() }
                 }
                 .controlSize(.small)
                 .padding(.horizontal, 14)
@@ -536,7 +637,7 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label("No clip selected", systemImage: "film")
                     } description: {
-                        Text("Click a clip to preview it. Cmd+click or Shift+click selects several; Cmd+A selects all.")
+                        Text("Click a clip to preview it. Cmd+click or Shift+click selects several; Cmd+A selects all; clicking empty space deselects.")
                     }
                 }
             }
@@ -557,18 +658,31 @@ struct LibraryView: View {
                 Task { await store.reanalyze(clipIDs: ids) }
             }
             .disabled(store.isWorking)
+            Button("Revert to Original Names") {
+                pendingRevertIDs = selectedClips
+                    .filter { $0.canRevertToOriginal }
+                    .map { $0.id }
+            }
+            .disabled(store.isWorking
+                      || !selectedClips.contains { $0.canRevertToOriginal })
             Button("Remove from Library", role: .destructive) {
                 pendingRemovalIDs = selectedClips.map { $0.id }
             }
-            Button("Clear Selection") {
-                selectedIDs = []
-                anchorID = nil
-            }
+            Button("Clear Selection") { clearSelection() }
             Spacer()
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .topLeading)
+    }
+
+    /// Blank-space click / Clear Selection: drop single and multi
+    /// selection; the inspector falls back to "No clip selected".
+    /// Focus stays on the grid so Cmd+A still selects all next.
+    private func clearSelection() {
+        selectedIDs = []
+        anchorID = nil
+        gridFocused = true
     }
 
     private func handleTap(on clip: Clip) {
@@ -605,6 +719,11 @@ struct LibraryView: View {
                 Task { await store.reanalyze(clipIDs: ids) }
             }
             .disabled(store.isWorking)
+            let revertable = targets.filter { $0.canRevertToOriginal }
+            Button("Revert \(revertable.count) to Original Names") {
+                pendingRevertIDs = revertable.map { $0.id }
+            }
+            .disabled(store.isWorking || revertable.isEmpty)
             Divider()
             Button("Remove \(targets.count) from Library", role: .destructive) {
                 pendingRemovalIDs = targets.map { $0.id }
@@ -625,6 +744,11 @@ struct LibraryView: View {
                 Task { await store.reanalyze(clipID: clip.id) }
             }
             .disabled(store.isWorking || !clip.isAvailable)
+            Button("Revert to Original Name") {
+                pendingRevertIDs = [clip.id]
+            }
+            .disabled(store.isWorking || !clip.canRevertToOriginal
+                      || !clip.isAvailable)
             Divider()
             Button("Remove from Library", role: .destructive) {
                 pendingRemovalIDs = [clip.id]
@@ -743,6 +867,7 @@ struct ClipDetailView: View {
     let clip: Clip
     var onRemove: () -> Void = {}
     @State private var showRemoveConfirm = false
+    @State private var showRevertConfirm = false
 
     var body: some View {
         ScrollView {
@@ -817,6 +942,23 @@ struct ClipDetailView: View {
                     Task { await store.reanalyze(clipID: clip.id) }
                 }
                 .disabled(store.isWorking || !clip.isAvailable)
+                if clip.canRevertToOriginal {
+                    Button("Revert to Original Name") {
+                        showRevertConfirm = true
+                    }
+                    .disabled(store.isWorking || !clip.isAvailable)
+                    .confirmationDialog(
+                        "Revert to original name?",
+                        isPresented: $showRevertConfirm
+                    ) {
+                        Button("Revert to \(clip.originalFilename)") {
+                            store.revertToOriginal(clipIDs: [clip.id])
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("The file will be renamed back to \(clip.originalFilename). If that name is taken, a numbered suffix is used — nothing is overwritten.")
+                    }
+                }
                 Button("Remove from Library", role: .destructive) {
                     showRemoveConfirm = true
                 }
@@ -1063,7 +1205,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.2.3")
+                LabeledContent("Version", value: "FRAME v0.2.4")
                 LabeledContent("Clips", value: "\(store.data.clips.count)")
             }
             Section("AI Naming") {

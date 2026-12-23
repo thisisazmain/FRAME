@@ -1,7 +1,7 @@
 import Foundation
 import AppKit
 
-/// Persistent library store. v0.2.3 uses a Codable JSON file in Application
+/// Persistent library store. v0.2.4 uses a Codable JSON file in Application
 /// Support (portable, easy to inspect and export). The store is kept behind
 /// this type so a SQLite implementation can replace it later without
 /// changing the views.
@@ -272,7 +272,7 @@ final class LibraryStore: ObservableObject {
     func organizeNow() async {
         guard !isWorking else { return }
         // Re-scan known folders for new clips. This is manual only;
-        // Auto Organize is OFF and no monitoring runs in v0.2.3.
+        // Auto Organize is OFF and no monitoring runs in v0.2.4.
         for folder in data.folders where folder.isAvailable {
             scan(folder: folder)
         }
@@ -625,6 +625,84 @@ final class LibraryStore: ObservableObject {
         data.clips[index].proposedName = nil
         save()
         statusMessage = "Skipped. The file was not renamed."
+    }
+
+    /// Renames clips back to their original filenames. Collision-safe:
+    /// if the original name is taken, a _002-style suffix is used and
+    /// nothing is overwritten. Only clips FRAME renamed (and whose
+    /// file is present) are eligible; others are counted as skipped.
+    func revertToOriginal(clipIDs: [UUID]) {
+        guard !isWorking else { return }
+        refreshAvailability()
+        let wanted = Set(clipIDs)
+        var reverted = 0
+        var skipped = 0
+        var failures: [String] = []
+        for id in clipIDs where wanted.contains(id) {
+            guard let index = data.clips.firstIndex(where: { $0.id == id }) else {
+                skipped += 1
+                continue
+            }
+            let clip = data.clips[index]
+            guard clip.canRevertToOriginal, clip.isAvailable else {
+                skipped += 1
+                continue
+            }
+            do {
+                let oldURL = clip.url
+                let restored = try renameWithPermissionRetry(fileURL: oldURL) {
+                    try RenameService.safeRename(
+                        source: oldURL,
+                        desiredFilename: clip.originalFilename)
+                }
+                // Earlier rename records for this clip are now spent,
+                // so Undo acts on this revert, not a stale path.
+                for recordIndex in data.renames.indices
+                where data.renames[recordIndex].clipID == id {
+                    data.renames[recordIndex].undone = true
+                }
+                data.renames.append(RenameRecord(
+                    clipID: id,
+                    oldPath: oldURL.path,
+                    newPath: restored.path,
+                    oldName: oldURL.lastPathComponent,
+                    newName: restored.lastPathComponent
+                ))
+                if let i = data.clips.firstIndex(where: { $0.id == id }) {
+                    data.clips[i].path = restored.path
+                    data.clips[i].currentFilename = restored.lastPathComponent
+                    // Keep the descriptive name searchable and visible
+                    // as the suggestion; status .cancelled keeps the
+                    // clip out of the Organize queue.
+                    data.clips[i].proposedName = oldURL.lastPathComponent
+                    data.clips[i].status = .cancelled
+                    data.clips[i].errorMessage = nil
+                    data.clips[i].isAvailable = true
+                    if data.clips[i].bookmarkData != nil {
+                        data.clips[i].bookmarkData = bookmark(for: restored)
+                    }
+                }
+                reverted += 1
+            } catch {
+                failures.append(error.localizedDescription)
+                if let i = data.clips.firstIndex(where: { $0.id == id }) {
+                    data.clips[i].errorMessage = error.localizedDescription
+                }
+            }
+        }
+        save()
+        if reverted > 0 {
+            var message = reverted == 1
+                ? "Reverted to the original name."
+                : "Reverted \(reverted) clips to their original names."
+            if skipped > 0 { message += " \(skipped) skipped (not renamed)." }
+            if !failures.isEmpty { message += " \(failures.count) could not be reverted." }
+            statusMessage = message
+        } else if let failure = failures.first {
+            statusMessage = failure
+        } else {
+            statusMessage = "Nothing to revert. Only clips FRAME renamed can go back to their original name."
+        }
     }
 
     var canUndo: Bool {

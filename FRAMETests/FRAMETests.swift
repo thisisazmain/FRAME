@@ -241,4 +241,71 @@ final class FRAMETests: XCTestCase {
         clip.isAvailable = false
         XCTAssertFalse(clip.isPendingOrganize(aiReady: true))
     }
+
+    // MARK: - v0.2.4 keyword search + revert
+
+    private func knifeClip() -> Clip {
+        var clip = Clip(
+            path: "/tmp/side_profile_cutting_potato_knife_001__C0780.MP4",
+            originalFilename: "C0780.MP4",
+            currentFilename: "side_profile_cutting_potato_knife_001__C0780.MP4",
+            fileExtension: "MP4")
+        clip.category = "food"
+        clip.shotType = "side_profile"
+        clip.action = "cutting_potato"
+        clip.subject = "hands"
+        clip.place = "desk"
+        clip.objects = ["knife", "potato"]
+        clip.tags = ["knife", "potato", "cutting potato", "holding knife"]
+        clip.clipDescription = "hands hold knife cutting potato on desk."
+        clip.status = .renamed
+        return clip
+    }
+
+    func testKeywordSearchUserExamples() {
+        let clip = knifeClip()
+        // Every word must match somewhere, not as one exact phrase.
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "holding knife"))
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "cutting knife"))
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "potato knife"))
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "knife"))
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "CUTTING_POTATO"))
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "side profile"))
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "food desk"))
+        // Partial word matches.
+        XCTAssertNotNil(ClipSearch.score(clip: clip, query: "knif"))
+        // A word that appears nowhere excludes the clip.
+        XCTAssertNil(ClipSearch.score(clip: clip, query: "holding mug"))
+        XCTAssertNil(ClipSearch.score(clip: clip, query: "laptop"))
+        // Empty query matches everything.
+        XCTAssertEqual(ClipSearch.score(clip: clip, query: "  "), 0)
+    }
+
+    func testKeywordSearchRanking() {
+        let clip = knifeClip()
+        var other = Clip(path: "/tmp/front_typing_laptop_001__C0781.MP4",
+                         originalFilename: "C0781.MP4",
+                         currentFilename: "front_typing_laptop_001__C0781.MP4",
+                         fileExtension: "MP4")
+        other.objects = ["laptop"]
+        other.tags = ["laptop", "typing laptop"]
+        // Exact phrase tag outranks scattered token matches.
+        let phrase = ClipSearch.score(clip: clip, query: "holding knife") ?? 0
+        let scattered = ClipSearch.score(clip: clip, query: "desk knife") ?? 0
+        XCTAssertGreaterThan(phrase, scattered)
+        XCTAssertNil(ClipSearch.score(clip: other, query: "knife"))
+    }
+
+    func testRevertEligibility() {
+        var clip = knifeClip()
+        XCTAssertTrue(clip.canRevertToOriginal)
+        clip.status = .needsReview
+        XCTAssertFalse(clip.canRevertToOriginal)
+        clip.status = .renamed
+        clip.currentFilename = clip.originalFilename
+        XCTAssertFalse(clip.canRevertToOriginal)
+        clip.currentFilename = "renamed_001__C0780.MP4"
+        clip.originalFilename = ""
+        XCTAssertFalse(clip.canRevertToOriginal)
+    }
 }
