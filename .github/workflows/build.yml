@@ -56,22 +56,22 @@ jobs:
         run: |
           APP_PATH="build/Build/Products/Release/FRAME.app"
           test -d "$APP_PATH"
-          ditto -c -k --keepParent "$APP_PATH" FRAME-v0.2.5.zip
+          ditto -c -k --keepParent "$APP_PATH" FRAME-v0.2.6.zip
           mkdir -p dmg-staging
           cp -R "$APP_PATH" dmg-staging/
           ln -s /Applications dmg-staging/Applications
-          hdiutil create -volname "FRAME v0.2.5" -srcfolder dmg-staging -ov -format UDZO FRAME-v0.2.5.dmg
-          shasum -a 256 FRAME-v0.2.5.dmg FRAME-v0.2.5.zip > SHA256SUMS.txt
+          hdiutil create -volname "FRAME v0.2.6" -srcfolder dmg-staging -ov -format UDZO FRAME-v0.2.6.dmg
+          shasum -a 256 FRAME-v0.2.6.dmg FRAME-v0.2.6.zip > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          ls -lh FRAME-v0.2.5.dmg FRAME-v0.2.5.zip
+          ls -lh FRAME-v0.2.6.dmg FRAME-v0.2.6.zip
 
       - name: Upload app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FRAME-v0.2.5
+          name: FRAME-v0.2.6
           path: |
-            FRAME-v0.2.5.dmg
-            FRAME-v0.2.5.zip
+            FRAME-v0.2.6.dmg
+            FRAME-v0.2.6.zip
             SHA256SUMS.txt
 
       - name: Publish GitHub Release (manual runs only)
@@ -79,8 +79,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.2.5 FRAME-v0.2.5.dmg FRAME-v0.2.5.zip SHA256SUMS.txt --title "FRAME v0.2.5" --latest --notes "I shoot a lot of B-roll, and while editing I was wasting time opening clips one by one to find the right shot. So I made FRAME for myself. It looks at your clips, suggests a clear name and category for each one, and lets you search and drag the right shot into DaVinci Resolve.
+          gh release create v0.2.6 FRAME-v0.2.6.dmg FRAME-v0.2.6.zip SHA256SUMS.txt --title "FRAME v0.2.6" --latest --notes "I shoot a lot of B-roll, and while editing I was wasting time opening clips one by one to find the right shot. So I made FRAME for myself. It looks at your clips, suggests a clear name and category for each one, and lets you search and drag the right shot into DaVinci Resolve.
 
-          Download FRAME-v0.2.5.dmg below, drag FRAME into Applications, then right-click FRAME and choose Open the first time (it is not notarized yet).
+          Download FRAME-v0.2.6.dmg below, drag FRAME into Applications, then right-click FRAME and choose Open the first time (it is not notarized yet).
 
           Needs: Apple Silicon Mac, macOS 14 or newer. AI naming needs macOS 27 with Apple Intelligence — everything runs on your Mac, nothing is uploaded. Without it, FRAME uses basic naming and says so."
