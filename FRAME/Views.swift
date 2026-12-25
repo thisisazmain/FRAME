@@ -37,9 +37,9 @@ func presentAddPanel(store: LibraryStore) {
     panel.canChooseFiles = true
     panel.canChooseDirectories = true
     panel.allowsMultipleSelection = true
-    panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
+    panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie, .folder]
     panel.prompt = "Add to FRAME"
-    panel.message = "Choose video clips or a folder of clips."
+    panel.message = "Choose video clips or folders. Cmd+click to select many folders at once (for example day 2 to day 10) — clips inside subfolders are included."
     if panel.runModal() == .OK {
         let urls = panel.urls
         Task { await store.addURLs(urls) }
@@ -79,7 +79,7 @@ struct ContentView: View {
                 .listStyle(.sidebar)
                 Divider()
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("FRAME v0.2.5")
+                    Text("FRAME v0.2.6")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     Text("Auto Organize: OFF")
@@ -1215,11 +1215,19 @@ struct ReviewRow: View {
                         store.cancel(clipID: clip.id)
                     }
                     .disabled(store.isWorking)
-                    Button("Re-analyze") {
-                        Task { await store.reanalyze(clipID: clip.id) }
+                    if store.analyzingClipIDs.contains(clip.id) {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Analyzing 9 frames…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Button("Re-analyze") {
+                            Task { await store.reanalyze(clipID: clip.id) }
+                        }
+                        .help("Look at more frames (9) and suggest a new name")
+                        .disabled(store.isWorking || !clip.isAvailable)
                     }
-                    .help("Look at more frames (9) and suggest a new name")
-                    .disabled(store.isWorking || !clip.isAvailable)
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([clip.url])
                     }
@@ -1228,6 +1236,7 @@ struct ReviewRow: View {
             }
         }
         .padding(12)
+        .opacity(store.analyzingClipIDs.contains(clip.id) ? 0.65 : 1)
         .background(isSelected
                     ? Color.accentColor.opacity(0.10)
                     : Color.secondary.opacity(0.07))
@@ -1256,14 +1265,14 @@ struct ImportView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Step 1: Add B-roll clips")
                     .font(.title3.weight(.semibold))
-                Text("Drag video files or folders anywhere into FRAME, or choose them here. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them. Then press Organize Now (step 2, top).")
+                Text("Drag video files or folders anywhere into FRAME, or choose them here. You can select many folders at once with Cmd+click — for example all your day folders — and clips in subfolders are included. Supported: MP4, MOV, M4V. Files stay where they are — FRAME never moves or deletes them. Then press Organize Now (step 2, top).")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 HStack {
                     Button {
                         presentAddPanel(store: store)
                     } label: {
-                        Label("Choose Files or Folder", systemImage: "folder.badge.plus")
+                        Label("Choose Files or Folders", systemImage: "folder.badge.plus")
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isWorking)
@@ -1315,45 +1324,57 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("FRAME") {
-                LabeledContent("Version", value: "FRAME v0.2.5")
-                LabeledContent("Clips", value: "\(store.data.clips.count)")
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "film.stack")
+                        .font(.largeTitle)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("FRAME").font(.title3.weight(.semibold))
+                        Text("AI B-roll clip organizer for macOS")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("v0.2.6").font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Color.secondary.opacity(0.15))
+                        .clipShape(Capsule())
+                }
+                LabeledContent("Clips in library", value: "\(store.data.clips.count)")
+                LabeledContent("Waiting for review",
+                               value: "\(store.data.clips.filter { $0.status == .needsReview }.count)")
+                LabeledContent("Folders added", value: "\(store.data.folders.count)")
             }
             Section("AI Naming") {
                 if let aiNote = store.aiNote {
                     Label(aiNote, systemImage: "info.circle")
                         .foregroundStyle(.orange)
                 } else {
-                    Label("Ready. Apple Intelligence names clips on this Mac — action, objects, shot angle, category and tags from 4 frames per clip (9 frames on re-analyze).",
+                    Label("Ready — Apple Intelligence names clips on this Mac from 4 frames each. Low-confidence clips are automatically re-checked with 9 frames before Review.",
                           systemImage: "sparkles")
                 }
                 Text("AI naming needs macOS 27 with Apple Intelligence. Without it, FRAME uses basic naming and says so. Nothing is uploaded either way.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Auto Organize") {
+            Section("Organizing") {
                 LabeledContent("Auto Organize", value: "OFF")
-                Text("Folder monitoring is coming in a later version. Nothing runs automatically — use Organize Now.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Naming") {
+                Text("Nothing runs automatically. Press Organize Now when you add clips; every suggested name waits for your review and nothing is renamed without your approval.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Keep original filename as suffix (for example __C0001)",
                        isOn: suffixBinding)
-                Text("Name pattern: shot_action_objects_001__original.ext — unknown parts are left out, never guessed. Every suggestion waits for your review; nothing is renamed automatically. The suffix setting applies to names suggested from now on.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Name pattern: shot_action_objects_001__original.ext — unknown parts are left out, never guessed. Applies to names suggested from now on.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
-            Section("Privacy") {
-                Text("Analysis runs on this Mac. No cloud, no uploads.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Section("Privacy & Safety") {
+                Label("Analysis runs on this Mac. No cloud, no uploads.", systemImage: "lock.shield")
+                Label("Originals are never deleted, moved, or overwritten. Renames are in place, collision-safe, and reversible.", systemImage: "arrow.uturn.backward.circle")
+                    .font(.callout)
             }
-            Section("Cache") {
-                Button("Clear Thumbnail Cache") {
-                    store.clearThumbnailCache()
-                }
-                .disabled(store.isWorking)
+            Section("Storage") {
+                Button("Clear Thumbnail Cache") { store.clearThumbnailCache() }
+                    .disabled(store.isWorking)
+                Text("Thumbnails are rebuilt automatically when needed. Your clips and library data are not touched.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

@@ -347,4 +347,13 @@ final class FRAMETests: XCTestCase {
         XCTAssertGreaterThan(AnalysisDepth.deep.fractions.last ?? 0,
                              AnalysisDepth.standard.fractions.last ?? 1)
     }
+
+    func testInconsistentFieldsDetected() {
+        XCTAssertTrue(Naming.isInconsistent(
+            action: "holding_phone", objects: ["knife"],
+            description: "Man holding a knife at a desk."))
+        XCTAssertFalse(Naming.isInconsistent(
+            action: "typing_laptop", objects: ["laptop"],
+            description: "Hands typing on a laptop at a desk."))
+    }
 }

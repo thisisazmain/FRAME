@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.6 — 2026-12-26
+- AI no longer guesses objects: prompt de-primed (knife examples removed), only clearly visible objects are named, and self-contradicting fields cap confidence.
+- Low-confidence clips are automatically re-checked with 9 frames across the whole clip before Review.
+- Re-analyze stays in place in Review with a spinner — no flicker or disappearing row.
+- Import: select many folders at once (Cmd+click), subfolders included.
+- Settings page rebuilt as a proper grouped macOS settings page.
+
 ## v0.2.5 — 2026-12-23
 
 From the v0.2.4 real-Mac test (all working):

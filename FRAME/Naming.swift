@@ -1,6 +1,34 @@
 import Foundation
 
 enum Naming {
+    /// Common objects the model may hallucinate. Used only to detect
+    /// self-contradiction between fields, never to add names.
+    static let knownObjects: Set<String> = [
+        "knife", "blade", "phone", "laptop", "mug", "cup", "book",
+        "glasses", "keyboard", "mouse", "camera", "pen", "pencil",
+        "notebook", "watch", "bottle", "plate", "bowl", "spoon",
+        "fork", "scissors", "tool", "guitar", "microphone", "headphones",
+        "monitor", "tablet", "wallet", "keys", "bag", "chair", "lamp"
+    ]
+
+    /// True when action/description mention a known object that the
+    /// objects list does not contain — the fields disagree, so the
+    /// name cannot be trusted without a deeper look.
+    static func isInconsistent(action: String?, objects: [String],
+                               description: String?) -> Bool {
+        let objectWords = Set(objects.flatMap {
+            $0.split(separator: "_").map(String.init) })
+        var mentioned = Set<String>()
+        for text in [action ?? "", (description ?? "").lowercased()] {
+            for word in text.split(whereSeparator: {
+                !$0.isLetter }) {
+                let w = String(word)
+                if knownObjects.contains(w) { mentioned.insert(w) }
+            }
+        }
+        return !mentioned.subtracting(objectWords).isEmpty
+    }
+
     static func sanitize(_ value: String) -> String {
         let folded = value.folding(options: [.diacriticInsensitive, .caseInsensitive],
                                    locale: Locale(identifier: "en_US"))

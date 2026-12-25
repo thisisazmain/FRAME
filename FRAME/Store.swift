@@ -9,6 +9,9 @@ import AppKit
 final class LibraryStore: ObservableObject {
     @Published var data = LibraryData()
     @Published var isWorking = false
+    /// Clips being re-analyzed right now. Their Review row stays in
+    /// place and shows a spinner instead of disappearing/flickering.
+    @Published var analyzingClipIDs: Set<UUID> = []
     @Published var statusMessage = "Add clips or a folder, then press Organize Now."
     /// Plain reason AI naming is unavailable, nil when it is ready.
     @Published var aiNote: String? = AIAnalyzer.unavailableReason()
@@ -367,9 +370,10 @@ final class LibraryStore: ObservableObject {
         guard !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
-        if let index = data.clips.firstIndex(where: { $0.id == clipID }) {
-            data.clips[index].status = .discovered
-        }
+        // Keep status untouched: the row stays exactly where it is
+        // in Review with an in-place spinner, no flicker/refresh.
+        analyzingClipIDs.insert(clipID)
+        defer { analyzingClipIDs.remove(clipID) }
         _ = await process(clipID: clipID, depth: .deep)
         save()
         if let clip = data.clips.first(where: { $0.id == clipID }),
@@ -416,8 +420,24 @@ final class LibraryStore: ObservableObject {
             // One clip at a time; failure falls back to Vision per clip.
             if useAI, let sheet = Analyzer.contactSheet(frames: frames) {
                 do {
-                    let ai = try await AIAnalyzer.analyze(
+                    var ai = try await AIAnalyzer.analyze(
                         contactSheet: sheet, frameCount: frames.count)
+                    // Low confidence or self-contradicting fields:
+                    // automatically look deeper (9 frames across the
+                    // whole clip) before this reaches Review, and
+                    // keep whichever look the model trusts more.
+                    if ai.confidence < 0.6, depth == .standard {
+                        let deepFrames = Analyzer.sampleFrames(
+                            of: url, duration: meta.duration, depth: .deep)
+                        if deepFrames.count > frames.count,
+                           let deepSheet = Analyzer.contactSheet(frames: deepFrames),
+                           let deepAI = try? await AIAnalyzer.analyze(
+                               contactSheet: deepSheet,
+                               frameCount: deepFrames.count),
+                           deepAI.confidence >= ai.confidence {
+                            ai = deepAI
+                        }
+                    }
                     analysis.category = ai.category
                     analysis.tags = ai.tags
                     analysis.subject = ai.subject
