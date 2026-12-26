@@ -8,7 +8,7 @@ It's free and open source. Video clips only. macOS 14+ on Apple Silicon, and the
 
 ## Download
 
-[Download FRAME for Mac](https://github.com/thisisazmain/FRAME/releases/latest) — get `FRAME-v0.2.5.dmg`, drag FRAME into Applications, then right-click FRAME and choose Open the first time (not notarized yet). Apple Silicon, macOS 14+. AI naming needs macOS 27 with Apple Intelligence.
+[Download FRAME for Mac](https://github.com/thisisazmain/FRAME/releases/latest) — get `FRAME-v0.2.6.dmg`, drag FRAME into Applications, then right-click FRAME and choose Open the first time (not notarized yet). Apple Silicon, macOS 14+. AI naming needs macOS 27 with Apple Intelligence.
 
 ## How it works
 
@@ -70,14 +70,14 @@ actions, objects and keyword phrases: try "knife", "holding knife",
 
 ## Safety
 
-- **Auto Organize is OFF.** Folder monitoring is not in v0.2.5; it is
+- **Auto Organize is OFF.** Folder monitoring is not in v0.2.6; it is
   shown as OFF with a plain explanation. Organize Now always works.
 - No cloud, no uploads. Analysis is on-device.
 - Originals are never deleted, moved, or overwritten. Rename is in place,
   collision-safe, recorded, and undoable.
 - Unplug the drive and clips show as unavailable — library data is kept.
 
-## Honest limits of v0.2.5
+## Honest limits of v0.2.6
 
 - AI naming quality depends on Apple's on-device model. It was proven on
   one real clip before building (correctly read "working on a laptop
@@ -101,7 +101,7 @@ No hand-edited Xcode project. `project.yml` (XcodeGen) generates it.
 - GitHub Actions (`.github/workflows/build.yml`): xcode-27 runner
   (macOS 27 SDK, needed for Foundation Models image prompts) installs
   XcodeGen, generates the project, runs unit tests, builds Release ad-hoc
-  signed, uploads `FRAME-v0.2.5.zip` as an artifact. Building needs
+  signed, uploads `FRAME-v0.2.6.zip` as an artifact. Building needs
   Xcode 27; the app itself still runs on macOS 14+ with basic naming.
 - Locally on a Mac with Xcode: `brew install xcodegen && xcodegen generate`,
   then open `FRAME.xcodeproj`.
